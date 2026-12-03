@@ -33,9 +33,9 @@ Python 3 standard library only, so there is nothing to install.
 
 ## Quick start (about 15 minutes)
 
-1. **Create a private copy.** In GitLab: *New project → Import project → Repository
-   by URL* (or fork it and set the fork's visibility to **Private**), then
-   protect your default branch.
+1. **Create a private copy in GitLab.** *New project → Import project → Repository
+   by URL*, enter `https://github.com/SekoraAI/n8n-gitops.git`, set visibility to
+   **Private**, and keep your default branch protected.
 2. **Create an n8n API key.** In n8n: *Settings → n8n API → Create an API key*.
    Use a dedicated n8n user for CI if you can. Newer versions ask for scopes:
    grant `workflow:list/read/create/update/activate/deactivate`, and
@@ -138,5 +138,7 @@ error body, which the scripts print verbatim.
 
 ## Contributing and security
 
+This template is developed on GitHub (issues and pull requests welcome) and
+runs on GitLab CI in your own private copy.
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 Licensed under the [MIT License](LICENSE).

@@ -4,8 +4,9 @@
 
 Please **do not** open a public issue for security problems.
 
-Report privately by email to **help@sekora.ai**, or by opening a **confidential
-issue** on this project (tick "This issue is confidential" when you create it).
+Report privately by email to **help@sekora.ai**, or through GitHub's private
+vulnerability reporting: *Security → Report a vulnerability* on
+https://github.com/SekoraAI/n8n-gitops.
 Include steps to reproduce and the affected version or commit. You can expect an acknowledgement
 within 5 business days.
 

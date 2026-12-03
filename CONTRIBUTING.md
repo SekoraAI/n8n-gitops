@@ -20,6 +20,9 @@ python3 -m unittest discover -s tests -v
 python3 scripts/validate_workflows.py examples
 ```
 
+GitHub Actions (`.github/workflows/test.yml`) runs the same checks on every
+pull request, on Python 3.9 and 3.13.
+
 The tests start an in-process fake n8n server (`tests/fake_n8n.py`) on
 `127.0.0.1` with a random port. No network access or Docker is needed.
 
@@ -62,8 +65,12 @@ Then check each step:
 Finally run `docker rm -f n8n-smoke`, then update the "Tested n8n versions"
 table in `README.md` and the notes in `docs/troubleshooting.md`.
 
-## Merge requests
+## Pull requests
+
+Development happens on GitHub: https://github.com/SekoraAI/n8n-gitops
 
 - Add or update tests for behavior changes.
 - Keep `docs/` in sync with new variables or flags.
-- One topic per merge request, please.
+- If you change `.gitlab-ci.yml`, check it with GitLab's CI lint
+  (*Build → Pipeline editor → Validate* in any GitLab project).
+- One topic per pull request, please.

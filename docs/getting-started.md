@@ -7,10 +7,18 @@ It takes about 15 minutes.
 
 Your real workflows belong in a **private** project. Either:
 
-- *New project → Import project → Repository by URL*, paste this template's
-  clone URL, and set visibility to **Private**; or
-- fork this project, then change the fork's visibility to **Private** in
-  *Settings → General*.
+- in GitLab, choose *New project → Import project → Repository by URL*, enter
+  `https://github.com/SekoraAI/n8n-gitops.git`, and set visibility to
+  **Private**; or
+- clone it and push it to a new **private** GitLab project:
+
+  ```sh
+  git clone https://github.com/SekoraAI/n8n-gitops.git && cd n8n-gitops
+  git remote set-url origin git@gitlab.com:<your-group>/<your-project>.git
+  git push -u origin main
+  ```
+
+Don't use a GitHub fork for your real workflows: forks of public repos are public.
 
 Then make sure the default branch is protected (*Settings → Repository →
 Protected branches*). It is by default. Allow pushes only to Maintainers, and

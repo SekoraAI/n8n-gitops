@@ -1,0 +1,30 @@
+# Checks for this template's own code. The product itself is a GitLab CI
+# pipeline (.gitlab-ci.yml); this workflow only tests the scripts on GitHub.
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Validate example workflows
+        run: python3 scripts/validate_workflows.py examples
+      - name: Validate workflows directory
+        run: python3 scripts/validate_workflows.py
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
