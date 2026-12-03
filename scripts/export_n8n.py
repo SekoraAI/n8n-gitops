@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Export workflows from the source n8n instance into WORKFLOWS_DIR.
+
+Reads N8N_SOURCE_URL / N8N_SOURCE_API_KEY (falling back to N8N_URL / N8N_API_KEY),
+writes one normalized JSON file per workflow, and prints a summary.
+
+Usage:
+  python3 scripts/export_n8n.py [--output-dir DIR] [--dry-run] [--prune-stale]
+
+  --dry-run      show what would change; write nothing
+  --prune-stale  delete repo files whose workflow (by _n8n_gitops.id) no longer
+                 exists on the source instance. Files without an id are never deleted.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections import Counter
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from n8n_client import (  # noqa: E402
+    ConfigError,
+    Connection,
+    N8nApiError,
+    N8nClient,
+    Settings,
+    dump_workflow,
+    error,
+    in_scope,
+    is_archived,
+    load_workflow_files,
+    log,
+    slugify,
+    tag_names,
+    to_repo_format,
+    warn,
+    workflow_meta,
+)
+from validate_workflows import Allowlist, scan_secrets  # noqa: E402
+
+
+def assign_filenames(workflows: List[Dict[str, Any]]) -> List[Tuple[Dict[str, Any], str]]:
+    """Map each workflow to ``<slug>.json``. When two names produce the same slug,
+    every workflow in that group gets ``-<id>`` appended, so the result does not
+    depend on ordering."""
+    ordered = sorted(workflows, key=lambda wf: (wf["name"], str(workflow_meta(wf).get("id", ""))))
+    counts = Counter(slugify(wf["name"]) for wf in ordered)
+    result = []
+    used = set()
+    for wf in ordered:
+        slug = slugify(wf["name"])
+        if counts[slug] > 1:
+            wf_id = str(workflow_meta(wf).get("id", "")) or "x"
+            candidate = f"{slug}-{slugify(wf_id)[:12]}"
+            warn(f"workflows named {wf['name']!r} share the file slug {slug!r}; writing {candidate}.json")
+            slug = candidate
+        base, n = slug, 2
+        while slug in used:
+            slug = f"{base}-{n}"
+            n += 1
+        used.add(slug)
+        result.append((wf, f"{slug}.json"))
+    return result
+
+
+def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--output-dir", help="directory to write to (default: $WORKFLOWS_DIR)")
+    parser.add_argument("--dry-run", action="store_true", help="show changes without writing files")
+    parser.add_argument("--prune-stale", action="store_true", help="delete files for workflows gone from the source")
+    args = parser.parse_args(argv)
+
+    try:
+        settings = Settings.from_env(environ)
+        conn = Connection.from_env("source", environ)
+    except ConfigError as exc:
+        error(str(exc))
+        return 1
+    dry_run = args.dry_run or settings.dry_run
+    out_dir = Path(args.output_dir) if args.output_dir else settings.workflows_dir
+    client = N8nClient(conn)
+
+    log(f"Exporting from {conn.url}" + (" (dry run)" if dry_run else ""))
+    version = client.get_server_version()
+    if version:
+        log(f"n8n version: {version}")
+
+    # Existing repo files, so renames and allowlists carry over.
+    existing_by_id: Dict[str, Path] = {}
+    existing_meta: Dict[str, Dict[str, Any]] = {}
+    existing_files = load_workflow_files([out_dir]) if out_dir.is_dir() else []
+    for wf_file in existing_files:
+        meta = workflow_meta(wf_file.data or {})
+        if meta.get("id"):
+            existing_by_id[str(meta["id"])] = wf_file.path
+            existing_meta[str(meta["id"])] = meta
+
+    try:
+        summaries = client.list_workflows()
+    except N8nApiError as exc:
+        error(str(exc))
+        return 1
+
+    selected: List[Dict[str, Any]] = []
+    skipped = 0
+    for summary in summaries:
+        name = summary.get("name", "")
+        if is_archived(summary):
+            log(f"  skip (archived): {name}")
+            skipped += 1
+            continue
+        if not in_scope(name, tag_names(summary), settings):
+            log(f"  skip (filtered): {name}")
+            skipped += 1
+            continue
+        try:
+            full = client.get_workflow(summary["id"])
+        except N8nApiError as exc:
+            error(str(exc))
+            return 1
+        selected.append(to_repo_format(full, existing_meta.get(str(full.get("id")))))
+
+    name_counts = Counter(wf["name"] for wf in selected)
+    for name, count in name_counts.items():
+        if count > 1:
+            warn(
+                f"{count} workflows on the source are named {name!r}. Rename them in n8n, or set N8N_MATCH_BY=id; "
+                "validation fails on duplicate names when matching by name."
+            )
+
+    exported = unchanged = renamed = 0
+    written_ids = set()
+    allowlist = Allowlist.load(Path(settings.secret_allowlist))
+    secret_files = []
+    if not dry_run:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    for wf, filename in assign_filenames(selected):
+        target = out_dir / filename
+        text = dump_workflow(wf)
+        wf_id = str(workflow_meta(wf).get("id", ""))
+        written_ids.add(wf_id)
+        old_path = existing_by_id.get(wf_id)
+        if old_path and old_path.resolve() != target.resolve():
+            log(f"  rename: {old_path} -> {target}")
+            renamed += 1
+            if not dry_run:
+                old_path.unlink()
+        if target.is_file() and target.read_text(encoding="utf-8") == text:
+            unchanged += 1
+        else:
+            log(f"  {'new' if not target.exists() else 'update'}: {target}")
+            exported += 1
+            if not dry_run:
+                target.write_text(text, encoding="utf-8")
+        findings = [f for f in scan_secrets(wf) if not allowlist.allows(f, workflow_meta(wf).get("allow_secrets") or [])]
+        if findings:
+            secret_files.append((target, findings))
+
+    stale = []
+    for wf_file in existing_files:
+        meta = workflow_meta(wf_file.data or {})
+        wf_id = str(meta.get("id", ""))
+        data = wf_file.data or {}
+        if wf_id and wf_id not in written_ids and in_scope(str(data.get("name", "")), data.get("tags") or [], settings):
+            stale.append(wf_file.path)
+    for path in stale:
+        if args.prune_stale:
+            log(f"  remove (no longer on source): {path}")
+            if not dry_run:
+                path.unlink()
+        else:
+            log(f"  stale (no longer on source, kept; use --prune-stale to remove): {path}")
+
+    for path, findings in secret_files:
+        for f in findings:
+            warn(f"{path}: possible secret ({f.rule}) at {f.location} [{f.fingerprint}]")
+    if secret_files:
+        warn(
+            f"{len(secret_files)} exported file(s) contain possible secrets. Review them before committing; "
+            "validation will fail until they are removed or allowlisted."
+        )
+
+    log(
+        f"Summary: {exported} exported, {unchanged} unchanged, {renamed} renamed, {skipped} skipped, "
+        f"{len(stale)} stale{' (removed)' if args.prune_stale and stale else ''}"
+        + (" — dry run, nothing written" if dry_run else "")
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

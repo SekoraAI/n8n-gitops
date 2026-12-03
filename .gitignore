@@ -1,0 +1,20 @@
+# Secrets and local config: never commit these
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+credential-map.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local output
+/export/
+/out/
+/tmp/
+.DS_Store

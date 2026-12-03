@@ -1,0 +1,158 @@
+# n8n GitOps pipeline. See README.md and docs/ for setup.
+#
+# Jobs
+#   validate     every pipeline           offline validation + secret scan + unit tests
+#   plan         merge requests           dry-run against n8n (needs N8N_PLAN_API_KEY; skips cleanly without it)
+#   deploy       default branch pushes    deploy workflows/ to n8n (when workflows/ or scripts/ changed)
+#   import       manual / web / schedule  export n8n -> MR (with GITLAB_API_TOKEN) or job artifact
+#   prune        manual, N8N_PRUNE=true   archive/delete instance workflows that are not in the repo
+#   drift-check  web / schedule           exit 2 (job fails) when the instance differs from the repo
+#
+# Run a job from "Build > Pipelines > Run pipeline" or a pipeline schedule by
+# setting the variable N8N_JOB to: deploy, import, or drift.
+#
+# All configuration comes from CI/CD variables. Nothing secret belongs in this file.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # Avoid duplicate branch + MR pipelines.
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS && $CI_PIPELINE_SOURCE == "push"
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+stages:
+  - validate
+  - plan
+  - deploy
+  - import
+
+variables:
+  WORKFLOWS_DIR: workflows
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONUNBUFFERED: "1"
+
+default:
+  image: python:3.13-alpine
+  interruptible: true
+  # Self-hosted runner that can reach a private n8n? GitLab cannot read runner
+  # tags from variables, so uncomment and set the tag(s) of your runner here.
+  # See docs/self-hosted-runner.md.
+  # tags:
+  #   - n8n-runner
+
+# Jobs that talk to n8n with the protected N8N_API_KEY. Protected variables are
+# only available on protected branches, which is what keeps them away from
+# feature branches and fork merge requests.
+.n8n-protected:
+  interruptible: false
+  environment:
+    name: $N8N_ENVIRONMENT_NAME
+  variables:
+    N8N_ENVIRONMENT_NAME: production
+
+validate:
+  stage: validate
+  script:
+    - python3 scripts/validate_workflows.py
+    - python3 -m unittest discover -s tests
+
+plan:
+  stage: plan
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  # Uses N8N_PLAN_API_KEY (masked, NOT protected) so merge request pipelines can
+  # read it. Anyone who can push a branch can read this key: give it to a
+  # dedicated low-privilege n8n user. Without it the job prints "Skipped" and passes.
+  script:
+    - python3 scripts/deploy_n8n.py --dry-run --target plan --skip-if-unconfigured
+
+deploy:
+  extends: .n8n-protected
+  stage: deploy
+  resource_group: n8n-deploy
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes:
+        # Keep in sync with WORKFLOWS_DIR if you change it.
+        - workflows/**/*
+        - scripts/**/*
+        - .gitlab-ci.yml
+    - if: $CI_PIPELINE_SOURCE =~ /^(web|schedule|api)$/ && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $N8N_JOB == "deploy"
+  script:
+    - python3 scripts/deploy_n8n.py
+
+import:
+  extends: .n8n-protected
+  stage: import
+  environment:
+    name: $N8N_ENVIRONMENT_NAME
+    action: access
+  rules:
+    - if: $CI_PIPELINE_SOURCE =~ /^(web|schedule|api)$/ && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $N8N_JOB == "import"
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
+  script:
+    - mkdir -p "$WORKFLOWS_DIR"
+    - rm -rf /tmp/workflows-before && cp -R "$WORKFLOWS_DIR" /tmp/workflows-before
+    - python3 scripts/export_n8n.py --prune-stale
+    - python3 scripts/open_import_mr.py --before /tmp/workflows-before --after "$WORKFLOWS_DIR"
+  artifacts:
+    name: n8n-workflows-$CI_PIPELINE_ID
+    # Exported workflows can contain business data: only project members with the
+    # Developer role or higher can download them (GitLab 16.11+).
+    access: developer
+    expire_in: 7 days
+    paths:
+      - $WORKFLOWS_DIR/
+
+prune:
+  extends: .n8n-protected
+  stage: deploy
+  resource_group: n8n-deploy
+  rules:
+    - if: $N8N_PRUNE == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE != "merge_request_event"
+      when: manual
+      allow_failure: true
+  needs: []
+  script:
+    - python3 scripts/deploy_n8n.py --prune --confirm-prune
+
+drift-check:
+  extends: .n8n-protected
+  stage: deploy
+  environment:
+    name: $N8N_ENVIRONMENT_NAME
+    action: verify
+  rules:
+    - if: $CI_PIPELINE_SOURCE =~ /^(web|schedule|api)$/ && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $N8N_JOB == "drift"
+  needs: []
+  script:
+    - python3 scripts/deploy_n8n.py --check-drift
+
+# --------------------------------------------------------------------------- #
+# Optional: multiple environments (dev + prod). See docs/multi-environment.md.
+#
+# 1. Create environment-scoped variables N8N_URL / N8N_API_KEY for the scopes
+#    "dev" and "production" (Settings > CI/CD > Variables > Environment scope).
+# 2. Uncomment the jobs below. deploy-dev runs on the `develop` branch (protect
+#    it so the dev key can be protected too); `deploy` above remains production.
+#
+# deploy-dev:
+#   extends: .n8n-protected
+#   stage: deploy
+#   resource_group: n8n-deploy-dev
+#   variables:
+#     N8N_ENVIRONMENT_NAME: dev
+#     N8N_ACTIVATE: never          # keep dev workflows switched off
+#   rules:
+#     - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "develop"
+#       changes:
+#         - workflows/**/*
+#         - scripts/**/*
+#   script:
+#     - python3 scripts/deploy_n8n.py
+#
+# To deploy only to prod after dev has it, add `needs: []` and `when: manual`
+# to `deploy`, or promote by merging develop -> main.
