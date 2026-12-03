@@ -80,7 +80,9 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
     except ConfigError as exc:
         error(str(exc))
         return 1
-    dry_run = args.dry_run or settings.dry_run
+    # N8N_DRY_RUN is a deploy safety switch; export never writes to n8n, so only
+    # the --dry-run flag (which skips writing local files) applies here.
+    dry_run = args.dry_run
     out_dir = Path(args.output_dir) if args.output_dir else settings.workflows_dir
     client = N8nClient(conn)
 

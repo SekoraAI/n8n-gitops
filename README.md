@@ -81,9 +81,9 @@ you when the instance and the repo disagree.
 | `validate` | every pipeline | JSON and structure checks, secret scan, unit tests. No network. |
 | `plan` | merge requests | Dry run against n8n using `N8N_PLAN_API_KEY`. Skips cleanly without it. |
 | `deploy` | default branch, when `workflows/`, `scripts/` or the CI file changed | Creates and updates workflows, then sets their activation. |
-| `import` | manual, or `N8N_JOB=import` | Exports from n8n, then opens an MR or saves an artifact. |
+| `import` | manual ▶ on default-branch pipelines, or a schedule with `N8N_JOB=import` | Exports from n8n, then opens an MR or saves an artifact. |
 | `prune` | manual, only if `N8N_PRUNE=true` | Archives or deletes instance workflows that are not in the repo. |
-| `drift-check` | `N8N_JOB=drift` (for example, a nightly schedule) | Fails if the instance differs from the repo. |
+| `drift-check` | manual ▶ on *Run pipeline*, or a schedule with `N8N_JOB=drift` (for example, nightly) | Fails if the instance differs from the repo. |
 
 Why `plan` needs its own key: GitLab only exposes **protected** variables to
 protected branches, so a merge request pipeline can never see `N8N_API_KEY`.

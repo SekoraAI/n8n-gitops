@@ -59,7 +59,7 @@ variables, so `plan` skips there too.
 | `N8N_CA_BUNDLE` | empty | Path to a CA certificate file for self-signed or internal certificates. |
 | `N8N_INSECURE_TLS` | `false` | Skips TLS verification. Prints a loud warning. Prefer `N8N_CA_BUNDLE`. |
 | `N8N_HTTP_TIMEOUT` | `30` | Per-request timeout in seconds. |
-| `N8N_DRY_RUN` | `false` | Forces dry-run mode for `deploy_n8n.py` and `export_n8n.py`. Same as `--dry-run`. |
+| `N8N_DRY_RUN` | `false` | Forces every deploy to be a dry run (no writes to n8n), same as `deploy_n8n.py --dry-run`. Handy while testing a new project. Does not affect `import`/`export_n8n.py`, which never writes to n8n (use `export_n8n.py --dry-run` to preview without writing files). |
 
 ## Import job
 
@@ -71,7 +71,7 @@ variables, so `plan` skips there too.
 
 | Variable | Purpose |
 |---|---|
-| `N8N_JOB` | Set when running a pipeline from the web UI, a schedule or the API: `deploy`, `import`, or `drift`. |
+| `N8N_JOB` | Set on a pipeline schedule to run a job unattended: `deploy`, `import`, or `drift`. For one-off runs you don't need it: use *Run pipeline* and press ▶ on the job. New GitLab projects block pipeline variables by default (*Settings → CI/CD → Variables → Minimum role to use pipeline variables*); allow at least the schedule owner's role. |
 | `N8N_ENVIRONMENT_NAME` | GitLab environment name used by the n8n jobs (default `production`). Lets environment-scoped variables apply. See [multi-environment.md](multi-environment.md). |
 
 ## Matching

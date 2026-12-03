@@ -72,6 +72,16 @@ The job re-activates any workflow it had deactivated before the archive failed.
 
 ## Import
 
+**`Insufficient permissions to set pipeline variables`**
+New GitLab projects don't allow pipeline variables. You don't need them for
+one-off runs: *Run pipeline* without variables and press ▶ on `import` or
+`drift-check`. For schedules that set `N8N_JOB`, raise *Settings → CI/CD →
+Variables → Minimum role to use pipeline variables* to the schedule owner's role.
+
+**`import` artifact is empty / "dry run, nothing written"**
+Older versions of this template applied `N8N_DRY_RUN` to the export too. Update
+`scripts/export_n8n.py`; `N8N_DRY_RUN` now only affects deploys.
+
 **`import` doesn't open a merge request**
 `GITLAB_API_TOKEN` isn't set, or isn't available (protected variable on an
 unprotected ref). Without it, the files are in the job artifacts. With it, check

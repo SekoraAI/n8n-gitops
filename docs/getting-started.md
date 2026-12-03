@@ -59,9 +59,9 @@ If your n8n is only reachable inside your network, set up a runner first:
 
 ## 4. Import your existing workflows
 
-**In CI:** go to *Build → Pipelines*, open the latest pipeline on the default
-branch, and press ▶ next to `import`. (Or *Run pipeline* with the variable
-`N8N_JOB=import`.)
+**In CI:** go to *Build → Pipelines*, click *Run pipeline* on the default
+branch (no variables needed), then press ▶ next to `import`. You can also press
+▶ on `import` in any existing pipeline on the default branch.
 
 - With `GITLAB_API_TOKEN`, the job opens a merge request named
   "Import n8n workflows (…)".

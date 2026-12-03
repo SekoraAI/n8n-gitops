@@ -8,8 +8,11 @@
 #   prune        manual, N8N_PRUNE=true   archive/delete instance workflows that are not in the repo
 #   drift-check  web / schedule           exit 2 (job fails) when the instance differs from the repo
 #
-# Run a job from "Build > Pipelines > Run pipeline" or a pipeline schedule by
-# setting the variable N8N_JOB to: deploy, import, or drift.
+# On demand: "Build > Pipelines > Run pipeline" on the default branch, then press
+# the play button on `import` or `drift-check` (no variables needed).
+# Unattended: a pipeline schedule with the variable N8N_JOB set to deploy, import,
+# or drift (requires pipeline variables to be allowed for the schedule owner:
+# Settings > CI/CD > Variables > Minimum role to use pipeline variables).
 #
 # All configuration comes from CI/CD variables. Nothing secret belongs in this file.
 
@@ -90,7 +93,7 @@ import:
     action: access
   rules:
     - if: $CI_PIPELINE_SOURCE =~ /^(web|schedule|api)$/ && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $N8N_JOB == "import"
-    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE =~ /^(push|web|api)$/ && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       when: manual
       allow_failure: true
   script:
@@ -127,6 +130,9 @@ drift-check:
     action: verify
   rules:
     - if: $CI_PIPELINE_SOURCE =~ /^(web|schedule|api)$/ && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $N8N_JOB == "drift"
+    - if: $CI_PIPELINE_SOURCE =~ /^(web|api)$/ && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
   needs: []
   script:
     - python3 scripts/deploy_n8n.py --check-drift

@@ -77,6 +77,12 @@ class ExportTests(unittest.TestCase):
         self.assertFalse(self.dir.exists())
         self.assertIn("dry run", out)
 
+    def test_n8n_dry_run_does_not_block_export(self):
+        self.fake.add(make_workflow("A"))
+        code, out = run([], dict(self.env, N8N_DRY_RUN="true"))
+        self.assertEqual(code, 0, out)
+        self.assertTrue((self.dir / "a.json").exists())
+
     def test_rename_and_stale(self):
         wf_id = self.fake.add(make_workflow("First Name"))
         gone = self.fake.add(make_workflow("Gone"))
