@@ -1,0 +1,56 @@
+{
+  "active": false,
+  "connections": {
+    "When clicking 'Execute workflow'": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Say hello",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "name": "n8n-gitops: hello world",
+  "nodes": [
+    {
+      "id": "6f0c1a3e-1b1d-4c8e-9a51-6a1f6f0b2c01",
+      "name": "When clicking 'Execute workflow'",
+      "parameters": {},
+      "position": [
+        0,
+        0
+      ],
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1
+    },
+    {
+      "id": "6f0c1a3e-1b1d-4c8e-9a51-6a1f6f0b2c02",
+      "name": "Say hello",
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "6f0c1a3e-1b1d-4c8e-9a51-6a1f6f0b2c03",
+              "name": "message",
+              "type": "string",
+              "value": "Hello from n8n-gitops"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        220,
+        0
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4
+    }
+  ],
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

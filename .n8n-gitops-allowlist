@@ -1,0 +1,8 @@
+# Secret-scan allowlist for scripts/validate_workflows.py.
+#
+# One entry per line:
+#   sha256:<fingerprint>   a finding's fingerprint, as printed by the validator
+#                          (preferred: the secret itself never enters the repo)
+#   <regular expression>   matched against the flagged value
+#
+# Only add an entry after confirming the value is NOT a real secret.

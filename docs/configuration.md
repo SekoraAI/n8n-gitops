@@ -1,0 +1,131 @@
+# Configuration reference
+
+Everything is configured with environment variables. In GitLab, set them as
+CI/CD variables (*Settings → CI/CD → Variables*). Locally, export them in your
+shell. Never commit them.
+
+## Destination: where workflows are deployed
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `N8N_URL` | for deploy | Base URL of the n8n instance, for example `https://n8n.example.com`. Leave out `/api/v1`; the scripts strip it with a warning if you include it. |
+| `N8N_API_KEY` | for deploy | n8n API key. **Masked + protected.** |
+
+## Source: where workflows are imported from
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `N8N_SOURCE_URL` | no | Instance to import from. Defaults to `N8N_URL`. |
+| `N8N_SOURCE_API_KEY` | no | Key for the source. Defaults to `N8N_API_KEY`. **Masked + protected.** |
+
+## Merge request dry runs
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `N8N_PLAN_URL` | no | Instance the `plan` job compares against. Defaults to `N8N_URL`. |
+| `N8N_PLAN_API_KEY` | no | Key for the `plan` job. **Masked, NOT protected.** Without it, `plan` prints "Skipped" and passes. |
+
+GitLab passes **protected** variables only to pipelines that run on protected
+branches or tags. Merge request pipelines run on the feature branch, so they
+never see `N8N_API_KEY`. That is deliberate: it stops a malicious branch from
+reading the deploy key.
+
+To get a dry-run plan on merge requests anyway, create a second key for a
+dedicated n8n user and store it in `N8N_PLAN_API_KEY` without the *Protect
+variable* flag. **Anyone who can push a branch to the project can read this key**
+(for example, by changing the CI file in their branch). Choose one of:
+
+- a key for a low-privilege n8n user, ideally with read-only scopes
+  (`workflow:list`, `workflow:read`), on versions that support API key scopes; or
+- a key for a separate staging instance (`N8N_PLAN_URL`); or
+- no plan key at all. Every `deploy` job prints its plan before applying it.
+
+Merge requests from forks run in the fork's project, which has none of your
+variables, so `plan` skips there too.
+
+## Behavior flags (all optional)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `WORKFLOWS_DIR` | `workflows` | Directory holding workflow JSON files (searched recursively). If you change it, also change the `changes:` paths of `deploy` in `.gitlab-ci.yml`. |
+| `N8N_MATCH_BY` | `name` | How repo files are matched to instance workflows: `name` or `id`. See [Matching](#matching). |
+| `N8N_ACTIVATE` | `respect-file` | `respect-file`: follow each file's `active`. `always`: activate everything (workflows that can't be activated get a warning, not a failure). `never`: make sure every deployed workflow is **inactive**. `ignore`: never change activation. |
+| `N8N_PRUNE` | `false` | Must be `true` before anything can be pruned. See [Pruning](#pruning). |
+| `N8N_PRUNE_MODE` | `archive` | `archive` (reversible, needs an n8n version with archive in its public API) or `delete` (permanent). |
+| `N8N_INCLUDE_TAGS` | empty | Comma-separated tags. Only workflows with at least one of them are exported, deployed and pruned. |
+| `N8N_EXCLUDE_NAMES` | empty | Comma-separated names or glob patterns (`tmp-*`) to skip everywhere. |
+| `N8N_CREDENTIAL_MAP` | empty | Path to a credential map file. See [credentials.md](credentials.md). |
+| `N8N_SECRET_ALLOWLIST` | `.n8n-gitops-allowlist` | Path to the secret-scan allowlist. |
+| `N8N_CA_BUNDLE` | empty | Path to a CA certificate file for self-signed or internal certificates. |
+| `N8N_INSECURE_TLS` | `false` | Skips TLS verification. Prints a loud warning. Prefer `N8N_CA_BUNDLE`. |
+| `N8N_HTTP_TIMEOUT` | `30` | Per-request timeout in seconds. |
+| `N8N_DRY_RUN` | `false` | Forces dry-run mode for `deploy_n8n.py` and `export_n8n.py`. Same as `--dry-run`. |
+
+## Import job
+
+| Variable | Purpose |
+|---|---|
+| `GITLAB_API_TOKEN` | Project access token with the `api` scope and the Developer role or higher. **Masked + protected.** With it, `import` creates the branch `import/n8n-<timestamp>` and opens a merge request. Without it, the exported files are kept as a job artifact for 7 days, downloadable by Developers and above. |
+
+## Pipeline control
+
+| Variable | Purpose |
+|---|---|
+| `N8N_JOB` | Set when running a pipeline from the web UI, a schedule or the API: `deploy`, `import`, or `drift`. |
+| `N8N_ENVIRONMENT_NAME` | GitLab environment name used by the n8n jobs (default `production`). Lets environment-scoped variables apply. See [multi-environment.md](multi-environment.md). |
+
+## Matching
+
+- **`name`** (default): a repo file updates the instance workflow with exactly the
+  same name. If the instance has two workflows with that name, the deploy stops
+  before making any change and tells you which ids clash. Renaming a workflow
+  in its file therefore creates a new workflow and leaves the old one as
+  "instance-only".
+- **`id`**: a repo file updates the workflow whose id is in the file's
+  `_n8n_gitops.id`. Files without an id, or whose id is not on the instance, are
+  created, and the log prints the new id. Put that id in the file (or re-import)
+  so the next deploy updates instead of creating. Use `id` when names change
+  often or are not unique. Ids differ between instances, so `id` suits a single
+  instance best.
+
+## Workflow file format
+
+Exported files are normalized so diffs stay small: keys sorted, 2-space indent,
+trailing newline. Only these top-level keys are kept:
+
+```json
+{
+  "_n8n_gitops": { "id": "AbC123", "allow_secrets": ["sha256:0123456789abcdef"] },
+  "active": false,
+  "connections": {},
+  "name": "My workflow",
+  "nodes": [],
+  "settings": { "executionOrder": "v1" },
+  "tags": ["prod"]
+}
+```
+
+- `_n8n_gitops` holds metadata for these scripts and is never sent to n8n.
+  `id` is the source workflow id; `allow_secrets` is the per-file secret allowlist.
+- `active` is applied with the activate/deactivate endpoints, according to `N8N_ACTIVATE`.
+- `tags` is used only for `N8N_INCLUDE_TAGS` filtering. Tags are not synced to n8n in v1.
+- Volatile or instance-specific fields (`id`, `createdAt`, `updatedAt`,
+  `versionId`, `staticData`, `pinData`, `meta`, `shared`, ...) are stripped.
+- Only `name`, `nodes`, `connections` and `settings` are sent to the n8n API.
+  If an instance rejects a `settings` key, the deploy retries once without the
+  unknown keys and logs which keys it dropped.
+
+## Pruning
+
+Pruning removes workflows that are on the instance but not in the repo (within
+the `N8N_INCLUDE_TAGS`/`N8N_EXCLUDE_NAMES` scope). It is off by default and
+needs **both**:
+
+1. the variable `N8N_PRUNE=true`, and
+2. the flag `--confirm-prune`, which only the manually started `prune` job passes.
+
+With only one of them, or in dry-run mode, the workflows are just listed.
+Active workflows are deactivated first. In `archive` mode, if the instance has
+no archive endpoint, the job stops with a clear message and re-activates the
+workflow, and nothing is deleted. Without pruning, every deploy prints a warning
+listing the instance-only workflows.

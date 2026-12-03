@@ -1,0 +1,15 @@
+# Config for gitleaks (also used by GitLab Secret Detection when this file is
+# present at the repo root). Extends the default ruleset.
+title = "n8n-gitops"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures build fake secrets at runtime; documentation uses placeholders."
+paths = [
+  '''tests/.*''',
+]
+regexes = [
+  '''example\.com''',
+]

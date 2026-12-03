@@ -1,93 +1,142 @@
-# gitops
+# n8n GitOps for GitLab
 
+Keep your self-hosted [n8n](https://n8n.io) workflows in Git, review changes in
+merge requests, and let GitLab CI deploy them to n8n.
 
+> [!IMPORTANT]
+> **Keep your own copy PRIVATE.** This public project is a template. Exported
+> workflows often contain business data: internal URLs, email addresses, and
+> sometimes hardcoded tokens. Create a **private** project from this template
+> for your real workflows, and never push them to a public fork.
 
-## Getting started
-
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
-
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
-
-## Add your files
-
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+## What it does
 
 ```
-cd existing_repo
-git remote add origin https://gitlab.com/sekora-ai-public/n8n/gitops.git
-git branch -M main
-git push -uf origin main
+          import (manual / scheduled)                 merge request
+  n8n  ─────────────────────────────►  workflows/*.json  ─────────────► review + dry-run plan
+   ▲                                                                       │ merge
+   └──────────────────── deploy (default branch) ◄─────────────────────────┘
 ```
 
-## Integrate with your tools
+1. **Import** existing workflows from n8n into `workflows/` (one JSON file each,
+   normalized for clean diffs).
+2. **Change** them: edit in the n8n UI and re-import, edit the JSON by hand, or
+   use an AI tool.
+3. **Commit and push.** Merge requests get validation, a secret scan and an
+   optional dry-run plan.
+4. **Merge.** The pipeline creates or updates the workflows on n8n. Running it
+   again changes nothing.
 
-* [Set up project integrations](https://gitlab.com/sekora-ai-public/n8n/gitops/-/settings/integrations)
+Safe by default: merge requests only dry-run, deploys run only from the default
+(protected) branch, and nothing is ever deleted unless you opt in twice.
+Python 3 standard library only, so there is nothing to install.
 
-## Collaborate with your team
+## Quick start (about 15 minutes)
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+1. **Create a private copy.** In GitLab: *New project → Import project → Repository
+   by URL* (or fork it and set the fork's visibility to **Private**), then
+   protect your default branch.
+2. **Create an n8n API key.** In n8n: *Settings → n8n API → Create an API key*.
+   Use a dedicated n8n user for CI if you can. Newer versions ask for scopes:
+   grant `workflow:list/read/create/update/activate/deactivate`, and
+   `workflow:delete` only if you will prune.
+3. **Add CI/CD variables** in *Settings → CI/CD → Variables*:
 
-## Test and Deploy
+   | Key | Value | Flags |
+   |---|---|---|
+   | `N8N_URL` | `https://n8n.example.com` (no `/api` suffix) | Protected |
+   | `N8N_API_KEY` | the key from step 2 | **Masked + Protected** |
 
-Use the built-in continuous integration in GitLab.
+   Is n8n only reachable on a private network? Register a self-hosted GitLab
+   Runner that can reach it and tag the jobs. See
+   [docs/self-hosted-runner.md](docs/self-hosted-runner.md).
+4. **Import your workflows.** Open the latest pipeline on the default branch and
+   press ▶ on the `import` job. With a `GITLAB_API_TOKEN` variable it opens a
+   merge request; without one, download the files from the job's artifacts and
+   commit them. You can also run it locally:
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+   ```sh
+   N8N_URL=https://n8n.example.com N8N_API_KEY=... python3 scripts/export_n8n.py
+   ```
 
-***
+   **Review the first import carefully**, especially for secrets in node parameters.
+5. **Merge.** The `deploy` job runs. It changes nothing, because the instance already
+   matches.
+6. **Day to day:** change a workflow, push a branch, open a merge request, check
+   the `validate` job (and the `plan` job, if configured), then merge to deploy.
 
-# Editing this README
+Full walkthrough: [docs/getting-started.md](docs/getting-started.md).
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+## The one rule
 
-## Suggestions for a good README
+**The repo is the source of truth.** A deploy overwrites edits made directly in
+the n8n UI. If you edit in the UI, run `import` (or `export_n8n.py`) and
+merge that *before* the next deploy. The scheduled `drift-check` job can tell
+you when the instance and the repo disagree.
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+## Pipeline
 
-## Name
-Choose a self-explaining name for your project.
+| Job | When | What |
+|---|---|---|
+| `validate` | every pipeline | JSON and structure checks, secret scan, unit tests. No network. |
+| `plan` | merge requests | Dry run against n8n using `N8N_PLAN_API_KEY`. Skips cleanly without it. |
+| `deploy` | default branch, when `workflows/`, `scripts/` or the CI file changed | Creates and updates workflows, then sets their activation. |
+| `import` | manual, or `N8N_JOB=import` | Exports from n8n, then opens an MR or saves an artifact. |
+| `prune` | manual, only if `N8N_PRUNE=true` | Archives or deletes instance workflows that are not in the repo. |
+| `drift-check` | `N8N_JOB=drift` (for example, a nightly schedule) | Fails if the instance differs from the repo. |
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+Why `plan` needs its own key: GitLab only exposes **protected** variables to
+protected branches, so a merge request pipeline can never see `N8N_API_KEY`.
+`N8N_PLAN_API_KEY` is masked but not protected. Anyone who can push a branch can
+read it, so give it to a low-privilege user, or skip it. Details are in
+[docs/configuration.md](docs/configuration.md#merge-request-dry-runs).
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+## Scripts
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+All scripts read the same variables and accept `--help`.
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+| Script | Purpose |
+|---|---|
+| `scripts/export_n8n.py` | n8n → `workflows/` (`--dry-run`, `--prune-stale`, `--output-dir`) |
+| `scripts/deploy_n8n.py` | `workflows/` → n8n (`--dry-run`, `--check-drift`, `--prune --confirm-prune`, `--continue-on-error`) |
+| `scripts/validate_workflows.py` | Offline validation and secret scan |
+| `scripts/open_import_mr.py` | Used by the `import` job to open a merge request |
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+## Documentation
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+- [Getting started](docs/getting-started.md)
+- [Configuration reference](docs/configuration.md): every variable and the workflow file format
+- [Credentials](docs/credentials.md): credential ids across instances and `N8N_CREDENTIAL_MAP`
+- [Multiple environments](docs/multi-environment.md): dev and prod
+- [Self-hosted runner](docs/self-hosted-runner.md): n8n on a private network
+- [Troubleshooting](docs/troubleshooting.md): includes behavior that differs between n8n versions
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+## Tested n8n versions
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+The full flow below was tested end to end against local Docker containers of
+**n8n 1.64.0** and **n8n 3.4.3**: create, update, idempotent re-run, export round
+trip, matching by id, activation, drift check, and prune.
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+| Behavior | 1.64.0 | 3.4.3 |
+|---|---|---|
+| Strict create/update body (`name`, `nodes`, `connections`, `settings`) | yes | yes |
+| Rejects unknown `settings` keys (handled by an automatic retry) | yes | yes |
+| Archive endpoint in the public API (`N8N_PRUNE_MODE=archive`) | **no**: use `delete` | yes |
+| Version shown in logs | yes | no (not exposed without login) |
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+Other versions probably work. If yours doesn't, please open an issue with the
+error body, which the scripts print verbatim.
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+## Roadmap (not in v1)
 
-## License
-For open source projects, say how it is licensed.
+- GitHub Actions and other CI ports
+- A prebuilt container image
+- Syncing credentials, variables and tags as first-class objects
+- Two-way sync and conflict resolution beyond the normal Git workflow
+- Workflow execution tests
+- Preserving newer workflow fields (for example `description`, `nodeGroups`)
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+Licensed under the [MIT License](LICENSE).
