@@ -75,7 +75,9 @@ deploy:
   stage: deploy
   resource_group: n8n-deploy
   rules:
-    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    # Runs only once N8N_URL is configured, so a fresh copy of the template has a
+    # green pipeline. If N8N_URL is set but N8N_API_KEY is not, the job fails loudly.
+    - if: $N8N_URL && $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes:
         # Keep in sync with WORKFLOWS_DIR if you change it.
         - workflows/**/*

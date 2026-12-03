@@ -80,7 +80,7 @@ you when the instance and the repo disagree.
 |---|---|---|
 | `validate` | every pipeline | JSON and structure checks, secret scan, unit tests. No network. |
 | `plan` | merge requests | Dry run against n8n using `N8N_PLAN_API_KEY`. Skips cleanly without it. |
-| `deploy` | default branch, when `workflows/`, `scripts/` or the CI file changed | Creates and updates workflows, then sets their activation. |
+| `deploy` | default branch, when `workflows/`, `scripts/` or the CI file changed (only once `N8N_URL` is set) | Creates and updates workflows, then sets their activation. |
 | `import` | manual ▶ on default-branch pipelines, or a schedule with `N8N_JOB=import` | Exports from n8n, then opens an MR or saves an artifact. |
 | `prune` | manual, only if `N8N_PRUNE=true` | Archives or deletes instance workflows that are not in the repo. |
 | `drift-check` | manual ▶ on *Run pipeline*, or a schedule with `N8N_JOB=drift` (for example, nightly) | Fails if the instance differs from the repo. |

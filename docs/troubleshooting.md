@@ -31,6 +31,10 @@ Set `N8N_CA_BUNDLE` to your CA certificate.
 
 ## Deploy
 
+**`deploy` doesn't appear in the pipeline**
+It runs only when `N8N_URL` is available to the pipeline: set the variable, and
+remember that a *protected* variable is only visible on protected branches.
+
 **`request/body must NOT have additional properties`**
 Only `name`, `nodes`, `connections` and `settings` are sent, so this usually
 comes from `settings`. The deploy retries automatically without unknown
