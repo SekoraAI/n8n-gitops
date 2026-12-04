@@ -13,15 +13,15 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # Official Python images instead of actions/setup-python: older versions
+    # (3.9) are no longer prebuilt for current Ubuntu runners.
+    container: python:${{ matrix.python }}-slim
     strategy:
       fail-fast: false
       matrix:
         python: ["3.9", "3.13"]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
       - name: Validate example workflows
         run: python3 scripts/validate_workflows.py examples
       - name: Validate workflows directory
