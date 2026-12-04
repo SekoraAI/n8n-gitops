@@ -49,6 +49,35 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual((s.match_by, s.activate, s.prune, s.prune_mode), ("name", "respect-file", False, "archive"))
 
 
+class DotenvTests(unittest.TestCase):
+    def test_parse(self):
+        text = "# comment\n\nN8N_URL=https://n8n.example.com\nexport A='x y'\nB=\"q # not comment\"\nC=v # comment\nnot a line\n"
+        self.assertEqual(
+            nc.parse_dotenv(text),
+            {"N8N_URL": "https://n8n.example.com", "A": "x y", "B": "q # not comment", "C": "v"},
+        )
+
+    def test_load_does_not_override_and_hides_values(self):
+        import tempfile
+        from pathlib import Path
+
+        path = Path(tempfile.mkdtemp()) / ".env"
+        path.write_text("N8N_URL=https://file.example.com\nN8N_API_KEY=filesecret\n", encoding="utf-8")
+        env = {"N8N_URL": "https://ci.example.com"}
+        out = io.StringIO()
+        with redirect_stdout(out):
+            used = nc.load_dotenv([Path("/nonexistent/.env"), path], env)
+        self.assertEqual(used, path)
+        self.assertEqual(env, {"N8N_URL": "https://ci.example.com", "N8N_API_KEY": "filesecret"})
+        self.assertIn("N8N_API_KEY", out.getvalue())
+        self.assertNotIn("filesecret", out.getvalue())
+
+    def test_no_file(self):
+        env = {}
+        self.assertIsNone(nc.load_dotenv([], env))
+        self.assertEqual(env, {})
+
+
 class ClientTests(unittest.TestCase):
     def setUp(self):
         self.fake = FakeN8n(page_size=2)

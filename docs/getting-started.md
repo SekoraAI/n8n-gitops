@@ -71,9 +71,8 @@ branch (no variables needed), then press ▶ next to `import`. You can also pres
 **Locally**, with Python 3.9+ and no other dependencies:
 
 ```sh
-export N8N_URL=https://n8n.example.com
-read -s N8N_API_KEY && export N8N_API_KEY   # avoids the key in shell history
-python3 scripts/export_n8n.py --dry-run      # see what would be written
+cp .env.example .env                     # git-ignored; set N8N_URL and N8N_API_KEY in it
+python3 scripts/export_n8n.py --dry-run  # see what would be written
 python3 scripts/export_n8n.py
 python3 scripts/validate_workflows.py
 ```

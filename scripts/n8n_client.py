@@ -107,6 +107,51 @@ def _env(environ: Optional[Mapping[str, str]]) -> Mapping[str, str]:
     return os.environ if environ is None else environ
 
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+_ENV_LINE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
+
+
+def parse_dotenv(text: str) -> Dict[str, str]:
+    """Parse KEY=VALUE lines. Supports comments, `export`, and quoted values; no interpolation."""
+    values: Dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = _ENV_LINE.match(line)
+        if not match:
+            continue
+        key, value = match.group(1), match.group(2).strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        else:
+            value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
+        values[key] = value
+    return values
+
+
+def load_dotenv(paths: Optional[Iterable[Path]] = None, environ: Optional[Dict[str, str]] = None) -> Optional[Path]:
+    """Load the first `.env` found (current directory, then repo root) into the environment.
+
+    Variables that are already set win, so CI variables always take precedence.
+    Only variable names are printed, never values. Returns the file used, if any.
+    """
+    target = os.environ if environ is None else environ
+    candidates = list(paths) if paths is not None else [Path.cwd() / ".env", REPO_ROOT / ".env"]
+    for path in candidates:
+        if not path.is_file():
+            continue
+        loaded = []
+        for key, value in parse_dotenv(path.read_text(encoding="utf-8")).items():
+            if key not in target:
+                target[key] = value
+                loaded.append(key)
+        if loaded:
+            print(f"Loaded {', '.join(sorted(loaded))} from {path}", flush=True)
+        return path
+    return None
+
+
 def env_str(name: str, default: str = "", environ: Optional[Mapping[str, str]] = None) -> str:
     value = _env(environ).get(name)
     if value is None:

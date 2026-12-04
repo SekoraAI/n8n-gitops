@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from n8n_client import (  # noqa: E402
+    load_dotenv,
     ConfigError,
     Connection,
     N8nApiError,
@@ -68,6 +69,8 @@ def assign_filenames(workflows: List[Dict[str, Any]]) -> List[Tuple[Dict[str, An
 
 
 def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] = None) -> int:
+    if environ is None:
+        load_dotenv()  # local runs: read .env; real environment variables win
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--output-dir", help="directory to write to (default: $WORKFLOWS_DIR)")
     parser.add_argument("--dry-run", action="store_true", help="show changes without writing files")

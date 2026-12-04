@@ -1,8 +1,13 @@
 # Configuration reference
 
 Everything is configured with environment variables. In GitLab, set them as
-CI/CD variables (*Settings → CI/CD → Variables*). Locally, export them in your
-shell. Never commit them.
+CI/CD variables (*Settings → CI/CD → Variables*). Never commit them.
+
+Locally, either export them in your shell or put them in a `.env` file
+(`cp .env.example .env`). The scripts read `.env` from the current directory,
+or failing that the repo root, and print the names they loaded (never the
+values). Variables already set in the environment win over `.env`. `.env` is
+git-ignored; CI never reads it.
 
 ## Destination: where workflows are deployed
 

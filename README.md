@@ -56,7 +56,8 @@ Python 3 standard library only, so there is nothing to install.
    commit them. You can also run it locally:
 
    ```sh
-   N8N_URL=https://n8n.example.com N8N_API_KEY=... python3 scripts/export_n8n.py
+   cp .env.example .env    # set N8N_URL and N8N_API_KEY; .env is git-ignored
+   python3 scripts/export_n8n.py
    ```
 
    **Review the first import carefully**, especially for secrets in node parameters.

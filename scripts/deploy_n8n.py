@@ -32,6 +32,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from n8n_client import (  # noqa: E402
+    load_dotenv,
     KNOWN_SETTINGS_KEYS,
     ConfigError,
     Connection,
@@ -334,6 +335,8 @@ def print_summary(plan: Plan) -> int:
 
 
 def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] = None) -> int:
+    if environ is None:
+        load_dotenv()  # local runs: read .env; real environment variables win
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--target", choices=("destination", "plan"), default="destination")

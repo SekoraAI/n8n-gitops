@@ -32,6 +32,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from n8n_client import (  # noqa: E402
+    load_dotenv,
     META_KEY,
     ConfigError,
     Settings,
@@ -352,6 +353,8 @@ SECRET_HELP = (
 
 
 def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] = None) -> int:
+    if environ is None:
+        load_dotenv()  # local runs: read .env; real environment variables win
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("paths", nargs="*", help="files or directories (default: $WORKFLOWS_DIR)")
     parser.add_argument("--allowlist", help="secret allowlist file (default: $N8N_SECRET_ALLOWLIST or .n8n-gitops-allowlist)")
