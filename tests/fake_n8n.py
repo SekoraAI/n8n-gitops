@@ -108,8 +108,17 @@ class FakeN8n:
             settings=stored.get("settings") or {"executionOrder": "v1"},
         )
         stored.pop("_n8n_gitops", None)
+        self._assign_webhook_ids(stored)
         self.workflows[wf_id] = stored
         return wf_id
+
+    def _assign_webhook_ids(self, wf: Dict[str, Any]) -> None:
+        """Like n8n: a Webhook/Wait/Form node saved without a webhookId gets a new one."""
+        for node in wf.get("nodes") or []:
+            if isinstance(node, dict) and node.get("type") in WEBHOOK_NODE_TYPES and not node.get("webhookId"):
+                with self._lock:
+                    node["webhookId"] = f"wh-{self._next_id}"
+                    self._next_id += 1
 
     def writes(self) -> List[Tuple[str, str, Optional[Dict[str, Any]]]]:
         return [c for c in self.calls if c[0] != "GET"]
@@ -160,6 +169,7 @@ class FakeN8n:
             if problem:
                 return 400, {"message": problem}
             wf.update(copy.deepcopy(body))
+            self._assign_webhook_ids(wf)
             wf["versionId"] = f"v{int(wf['versionId'][1:]) + 1}"
             if not (self.draft_versions and wf["active"]):
                 wf["activeVersionId"] = wf["versionId"] if wf["active"] else None
@@ -200,6 +210,9 @@ class FakeN8n:
 
 
 # -- workflow builders -------------------------------------------------------
+
+
+WEBHOOK_NODE_TYPES = {"n8n-nodes-base.webhook", "n8n-nodes-base.wait", "n8n-nodes-base.formTrigger", "n8n-nodes-base.form"}
 
 
 def make_workflow(name: str, trigger: str = "schedule", active: bool = False, **extra: Any) -> Dict[str, Any]:

@@ -55,6 +55,37 @@ class CreateUpdateTests(DeployTestCase):
         self.assertEqual([c[:2] for c in self.fake.writes()], [("PUT", f"/api/v1/workflows/{wf_id}")])
         self.assertIn("changed: nodes", out)
 
+    def test_instance_webhook_ids_are_kept(self):
+        # n8n assigns webhookIds to Webhook/Wait/Form nodes on save. A repo file
+        # without them must not show as changed, and updates must keep them.
+        wf = make_workflow("Hook", trigger="webhook")
+        wf["nodes"].append({"id": "n3", "name": "Wait", "type": "n8n-nodes-base.wait", "typeVersion": 1.1,
+                            "position": [400, 0], "parameters": {"amount": 3}})
+        write_workflow(self.dir, "hook.json", wf)
+        code, out = run([], self.env)
+        self.assertEqual(code, 0, out)
+        stored = self.fake.by_name("Hook")[0]
+        ids = {n["name"]: n["webhookId"] for n in stored["nodes"] if n.get("webhookId")}
+        self.assertEqual(set(ids), {"Start", "Wait"}, "the fake assigns ids like n8n")
+
+        self.fake.calls.clear()
+        code, out = run([], self.env)
+        self.assertEqual(self.fake.writes(), [], out)
+        self.assertIn("unchanged: 1", out)
+
+        wf["nodes"][1]["parameters"]["values"]["string"][0]["value"] = "bye"
+        write_workflow(self.dir, "hook.json", wf)
+        code, out = run([], self.env)
+        self.assertEqual(code, 0, out)
+        (_, _, body), = [c for c in self.fake.writes() if c[0] == "PUT"]
+        self.assertEqual({n["name"]: n.get("webhookId") for n in body["nodes"] if n.get("webhookId")}, ids)
+
+        pinned = dict(wf, nodes=[dict(n, webhookId="from-repo") if n["name"] == "Wait" else n for n in wf["nodes"]])
+        write_workflow(self.dir, "hook.json", pinned)
+        code, out = run([], self.env)
+        self.assertIn("changed: nodes", out, "an id set in the repo file wins")
+        self.assertEqual(next(n for n in self.fake.by_name("Hook")[0]["nodes"] if n["name"] == "Wait")["webhookId"], "from-repo")
+
     def test_dry_run_makes_no_writes(self):
         self.fake.add(make_workflow("Old"))
         write_workflow(self.dir, "a.json", make_workflow("A", active=True))

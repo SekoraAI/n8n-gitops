@@ -42,6 +42,7 @@ from n8n_client import (  # noqa: E402
     api_body,
     apply_credential_map,
     content_differences,
+    keep_instance_webhook_ids,
     error,
     in_scope,
     is_archived,
@@ -181,6 +182,8 @@ def build_plan(files: List[Any], instance: List[Dict[str, Any]], settings: Setti
         if note is SKIP:
             actions.append(Action(wf_file.path, name, "skip", source, note="filtered by N8N_INCLUDE_TAGS/N8N_EXCLUDE_NAMES"))
             continue
+        if match is not None:
+            source = keep_instance_webhook_ids(source, match)
         wf, pending = resolve_workflow_references(source, name_to_id, repo_names)
         if pending:
             ref_note = "references workflow(s) created in this run: " + ", ".join(pending)
@@ -313,6 +316,9 @@ def _execute(plan: Plan, client: N8nClient, settings: Settings, continue_on_erro
                 created = _send_with_settings_fallback(client.create_workflow, a.workflow) or {}
                 a.target_id = str(created.get("id"))
                 a.result = f"created (id {a.target_id})"
+                if a.source is not None:
+                    # Keep the webhookIds n8n just assigned for a second-pass update.
+                    a.source = keep_instance_webhook_ids(a.source, created)
                 file_id = workflow_meta(a.workflow).get("id")
                 if settings.match_by == "id" and str(file_id) != a.target_id:
                     log(

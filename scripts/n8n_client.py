@@ -476,6 +476,29 @@ def _canon(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
+def keep_instance_webhook_ids(wf: Mapping[str, Any], instance: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Return a copy of ``wf`` whose nodes without a ``webhookId`` take the one
+    the instance assigned to the node with the same name and type.
+
+    n8n assigns a webhookId to Wait, Webhook and Form nodes when it saves a
+    workflow. A repo file without one would otherwise show as changed on every
+    deploy, and each update would make n8n assign a new id (new resume and test
+    URLs). An id set in the repo file always wins.
+    """
+    out = copy.deepcopy(dict(wf))
+    have = {
+        (n.get("name"), n.get("type")): n.get("webhookId")
+        for n in (instance or {}).get("nodes") or []
+        if isinstance(n, dict) and n.get("webhookId")
+    }
+    for node in out.get("nodes") or []:
+        if isinstance(node, dict) and not node.get("webhookId"):
+            wid = have.get((node.get("name"), node.get("type")))
+            if wid:
+                node["webhookId"] = wid
+    return out
+
+
 def content_differences(desired: Mapping[str, Any], actual: Mapping[str, Any]) -> List[str]:
     """Return which fields differ between a repo workflow and an instance one.
 
