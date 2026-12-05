@@ -301,3 +301,87 @@ class DriftTests(DeployTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def caller_workflow(name, callee, error_workflow=None):
+    wf = make_workflow(name)
+    wf["nodes"].append(
+        {
+            "id": "n3",
+            "name": "Call",
+            "type": "n8n-nodes-base.executeWorkflow",
+            "typeVersion": 1.2,
+            "position": [400, 0],
+            "parameters": {
+                "workflowId": {
+                    "__rl": True,
+                    "mode": "list",
+                    "value": "stale-id",
+                    "cachedResultName": callee,
+                    "cachedResultUrl": "/workflow/stale-id",
+                }
+            },
+        }
+    )
+    wf["connections"]["Set"] = {"main": [[{"node": "Call", "type": "main", "index": 0}]]}
+    if error_workflow:
+        wf["settings"]["errorWorkflow"] = error_workflow
+    return wf
+
+
+class WorkflowReferenceTests(DeployTestCase):
+    def call_ref(self, name):
+        wf = self.fake.by_name(name)[0]
+        node = next(n for n in wf["nodes"] if n["name"] == "Call")
+        return node["parameters"]["workflowId"]
+
+    def test_callee_created_first_and_reference_resolved(self):
+        # File order puts the caller first; deploy must create the callee first.
+        write_workflow(self.dir, "a-caller.json", caller_workflow("Caller", "Callee"))
+        write_workflow(self.dir, "b-callee.json", make_workflow("Callee"))
+        code, out = run([], self.env)
+        self.assertEqual(code, 0, out)
+        posts = [body["name"] for method, _, body in self.fake.writes() if method == "POST"]
+        self.assertEqual(posts, ["Callee", "Caller"])
+        callee_id = self.fake.by_name("Callee")[0]["id"]
+        ref = self.call_ref("Caller")
+        self.assertEqual(ref["value"], callee_id)
+        self.assertEqual(ref["cachedResultUrl"], f"/workflow/{callee_id}")
+        self.fake.calls.clear()
+        code, out = run(["--check-drift"], self.env)
+        self.assertEqual(code, 0, out)
+
+    def test_existing_callee_id_used_in_plan(self):
+        callee_id = self.fake.add(make_workflow("Callee"))
+        wf = caller_workflow("Caller", "Callee")
+        resolved = json.loads(json.dumps(wf))
+        resolved["nodes"][2]["parameters"]["workflowId"].update(value=callee_id, cachedResultUrl=f"/workflow/{callee_id}")
+        self.fake.add(resolved)
+        write_workflow(self.dir, "caller.json", wf)
+        write_workflow(self.dir, "callee.json", make_workflow("Callee"))
+        code, out = run([], self.env)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.fake.writes(), [], "ids differ only by instance resolution: nothing to change")
+
+    def test_error_workflow_by_name_with_cycle(self):
+        # The error handler calls a helper whose own error workflow is the handler.
+        write_workflow(self.dir, "handler.json", caller_workflow("Handler", "Helper"))
+        write_workflow(self.dir, "helper.json", make_workflow("Helper", settings={"executionOrder": "v1", "errorWorkflow": "Handler"}))
+        code, out = run([], self.env)
+        self.assertEqual(code, 0, out)
+        handler_id = self.fake.by_name("Handler")[0]["id"]
+        helper = self.fake.by_name("Helper")[0]
+        self.assertEqual(helper["settings"]["errorWorkflow"], handler_id)
+        self.assertEqual(self.call_ref("Handler")["value"], helper["id"])
+        self.fake.calls.clear()
+        code, out = run([], self.env)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.fake.writes(), [], "second run must make no writes")
+
+    def test_dry_run_notes_pending_references(self):
+        write_workflow(self.dir, "caller.json", caller_workflow("Caller", "Callee"))
+        write_workflow(self.dir, "callee.json", make_workflow("Callee"))
+        code, out = run(["--dry-run"], self.env)
+        self.assertEqual(code, 0, out)
+        self.assertIn("references workflow(s) created in this run: Callee", out)
+        self.assertLess(out.index("create    Callee"), out.index("create    Caller"))

@@ -115,3 +115,24 @@ class ExportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExportLayoutTests(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeN8n(page_size=2)
+        self.addCleanup(self.fake.close)
+        self.dir = Path(tempfile.mkdtemp()) / "workflows"
+        self.env = env_for(self.fake, self.dir)
+
+    def test_keeps_subdirectory_and_names_error_workflow(self):
+        handler_id = self.fake.add(make_workflow("Handler"))
+        wf_id = self.fake.add(make_workflow("Job", settings={"executionOrder": "v1", "errorWorkflow": handler_id}))
+        sub = self.dir / "team"
+        sub.mkdir(parents=True)
+        (sub / "job.json").write_text(json.dumps({"name": "Job", "_n8n_gitops": {"id": wf_id}}), encoding="utf-8")
+        code, out = run([], self.env)
+        self.assertEqual(code, 0, out)
+        self.assertIn("0 renamed", out)
+        data = json.loads((sub / "job.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["settings"]["errorWorkflow"], "Handler")
+        self.assertFalse((self.dir / "job.json").exists())

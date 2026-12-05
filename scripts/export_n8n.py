@@ -35,6 +35,7 @@ from n8n_client import (  # noqa: E402
     is_archived,
     load_workflow_files,
     log,
+    name_error_workflow,
     slugify,
     tag_names,
     to_repo_format,
@@ -129,6 +130,11 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
             return 1
         selected.append(to_repo_format(full, existing_meta.get(str(full.get("id")))))
 
+    # Error workflows are stored by name so the files work on any instance.
+    id_to_name = {str(workflow_meta(wf).get("id")): wf["name"] for wf in selected}
+    for wf in selected:
+        name_error_workflow(wf, id_to_name)
+
     name_counts = Counter(wf["name"] for wf in selected)
     for name, count in name_counts.items():
         if count > 1:
@@ -144,11 +150,12 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
     if not dry_run:
         out_dir.mkdir(parents=True, exist_ok=True)
     for wf, filename in assign_filenames(selected):
-        target = out_dir / filename
-        text = dump_workflow(wf)
         wf_id = str(workflow_meta(wf).get("id", ""))
         written_ids.add(wf_id)
         old_path = existing_by_id.get(wf_id)
+        # Keep files in the subdirectory they were committed to (e.g. workflows/audit/).
+        target = (old_path.parent if old_path else out_dir) / filename
+        text = dump_workflow(wf)
         if old_path and old_path.resolve() != target.resolve():
             log(f"  rename: {old_path} -> {target}")
             renamed += 1

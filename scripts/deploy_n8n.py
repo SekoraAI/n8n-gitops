@@ -48,10 +48,12 @@ from n8n_client import (  # noqa: E402
     load_credential_map,
     load_workflow_files,
     log,
+    resolve_workflow_references,
     tag_names,
     unsupported_settings,
     warn,
     workflow_meta,
+    workflow_references,
 )
 from validate_workflows import Allowlist, instance_hosts_from_env, validate_files  # noqa: E402
 
@@ -72,12 +74,15 @@ class Action:
     note: str = ""
     result: str = ""  # filled during execution
     failed: bool = False
+    source: Optional[Dict[str, Any]] = None  # file content before references were resolved
+    pending_refs: List[str] = field(default_factory=list)  # repo workflows that must be created first
 
 
 @dataclass
 class Plan:
     actions: List[Action]
     instance_only: List[Dict[str, Any]]
+    repo_names: List[str] = field(default_factory=list)
 
     def has_drift(self, strict: bool = False) -> bool:
         changed = any(a.kind in ("create", "update") or a.activation for a in self.actions)
@@ -94,6 +99,34 @@ def desired_active(wf: Mapping[str, Any], mode: str) -> Optional[bool]:
     return None  # ignore, or the file does not say
 
 
+SKIP = object()  # marks a file filtered out by N8N_INCLUDE_TAGS/N8N_EXCLUDE_NAMES
+
+
+def order_by_calls(files: List[Any]) -> List[Any]:
+    """Order workflow files so sub-workflows come before the workflows that call
+    them (Execute Workflow nodes). Keeps file order otherwise. Cycles keep file
+    order; their references are filled in by a second pass after creation."""
+    names = [wf_file.data["name"] for wf_file in files]
+    deps = {wf_file.data["name"]: workflow_references(wf_file.data, names)["calls"] for wf_file in files}
+    ordered: List[Any] = []
+    state: Dict[str, str] = {}
+    by_name = {wf_file.data["name"]: wf_file for wf_file in files}
+
+    def visit(name: str) -> None:
+        if state.get(name):
+            return  # done, or in progress (a cycle)
+        state[name] = "visiting"
+        for dep in deps.get(name, []):
+            if dep != name:
+                visit(dep)
+        state[name] = "done"
+        ordered.append(by_name[name])
+
+    for name in names:
+        visit(name)
+    return ordered
+
+
 def build_plan(files: List[Any], instance: List[Dict[str, Any]], settings: Settings) -> Plan:
     live = [wf for wf in instance if not is_archived(wf)]
     by_name: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -102,14 +135,17 @@ def build_plan(files: List[Any], instance: List[Dict[str, Any]], settings: Setti
         by_name[wf.get("name", "")].append(wf)
         by_id[str(wf.get("id"))] = wf
 
-    actions: List[Action] = []
-    matched_ids = set()
+    files = order_by_calls(files)
+    repo_names = [wf_file.data["name"] for wf_file in files]
+
+    # 1. Match each file to an instance workflow.
+    matches: List[Any] = []  # (wf_file, match or None, note) ; None entries are skipped files
     problems = []
     for wf_file in files:
         wf = wf_file.data
         name = wf["name"]
         if not in_scope(name, wf.get("tags") or [], settings):
-            actions.append(Action(wf_file.path, name, "skip", wf, note="filtered by N8N_INCLUDE_TAGS/N8N_EXCLUDE_NAMES"))
+            matches.append((wf_file, None, SKIP))
             continue
         match = None
         note = ""
@@ -129,34 +165,67 @@ def build_plan(files: List[Any], instance: List[Dict[str, Any]], settings: Setti
                 match = by_id.get(str(wf_id))
                 if match is None:
                     note = f"id {wf_id} not found on the instance; will create"
+        matches.append((wf_file, match, note))
+    if problems:
+        raise PlanError("\n".join(problems))
 
+    # Repo workflow name -> instance id, for sub-workflow and error-workflow references.
+    name_to_id = {wf_file.data["name"]: str(match.get("id")) for wf_file, match, _ in matches if match}
+
+    # 2. Compare.
+    actions: List[Action] = []
+    matched_ids = set()
+    for wf_file, match, note in matches:
+        source = wf_file.data
+        name = source["name"]
+        if note is SKIP:
+            actions.append(Action(wf_file.path, name, "skip", source, note="filtered by N8N_INCLUDE_TAGS/N8N_EXCLUDE_NAMES"))
+            continue
+        wf, pending = resolve_workflow_references(source, name_to_id, repo_names)
+        if pending:
+            ref_note = "references workflow(s) created in this run: " + ", ".join(pending)
+            note = f"{note}; {ref_note}" if note else ref_note
         want_active = desired_active(wf, settings.activate)
         if match is None:
             activation = "activate" if want_active else None
-            actions.append(Action(wf_file.path, name, "create", wf, activation=activation, note=note))
+            actions.append(
+                Action(wf_file.path, name, "create", wf, activation=activation, note=note, source=source, pending_refs=pending)
+            )
             continue
         match_id = str(match.get("id"))
         matched_ids.add(match_id)
         diffs = content_differences(wf, match)
+        if pending:
+            diffs = diffs + ["references"]
         ignored = unsupported_settings(wf, match)
         if ignored:
-            note = f"ignoring settings this instance does not store: {', '.join(ignored)}"
+            extra = f"ignoring settings this instance does not store: {', '.join(ignored)}"
+            note = f"{note}; {extra}" if note else extra
         activation = None
         if want_active is not None and want_active != bool(match.get("active")):
             activation = "activate" if want_active else "deactivate"
         kind = "update" if diffs else "unchanged"
         actions.append(
-            Action(wf_file.path, name, kind, wf, target_id=match_id, changes=diffs, activation=activation, note=note)
+            Action(
+                wf_file.path,
+                name,
+                kind,
+                wf,
+                target_id=match_id,
+                changes=diffs,
+                activation=activation,
+                note=note,
+                source=source,
+                pending_refs=pending,
+            )
         )
 
-    if problems:
-        raise PlanError("\n".join(problems))
     instance_only = [
         wf
         for wf in live
         if str(wf.get("id")) not in matched_ids and in_scope(wf.get("name", ""), tag_names(wf), settings)
     ]
-    return Plan(actions, instance_only)
+    return Plan(actions, instance_only, repo_names)
 
 
 def print_plan(plan: Plan) -> None:
@@ -201,10 +270,44 @@ def _needs_republish(updated: Any) -> bool:
     return bool(active_version and version and active_version != version)
 
 
+def _known_ids(plan: Plan) -> Dict[str, str]:
+    return {a.name: a.target_id for a in plan.actions if a.target_id and a.kind != "skip"}
+
+
+def _refresh_references(a: Action, plan: Plan) -> None:
+    """Resolve references to workflows created earlier in this run."""
+    if a.pending_refs and a.source is not None:
+        a.workflow, a.pending_refs = resolve_workflow_references(a.source, _known_ids(plan), plan.repo_names)
+
+
 def execute(plan: Plan, client: N8nClient, settings: Settings, continue_on_error: bool) -> None:
+    _execute(plan, client, settings, continue_on_error)
+    # Second pass: references that could not be resolved when the workflow was
+    # sent (a cycle, such as an error workflow that calls a workflow using it).
+    for a in plan.actions:
+        if a.failed or not a.target_id or not a.pending_refs:
+            continue
+        _refresh_references(a, plan)
+        if a.pending_refs:
+            continue  # the referenced workflow failed or was not run
+        try:
+            updated = _send_with_settings_fallback(lambda body: client.update_workflow(a.target_id, body), a.workflow)
+            a.result += ", references linked"
+            if _needs_republish(updated):
+                client.activate_workflow(a.target_id)
+        except N8nApiError as exc:
+            a.failed = True
+            a.result += ", linking references FAILED"
+            error(f"{a.path}: {exc}")
+            if not continue_on_error:
+                return
+
+
+def _execute(plan: Plan, client: N8nClient, settings: Settings, continue_on_error: bool) -> None:
     for a in plan.actions:
         if a.kind in ("skip",):
             continue
+        _refresh_references(a, plan)
         try:
             if a.kind == "create":
                 created = _send_with_settings_fallback(client.create_workflow, a.workflow) or {}

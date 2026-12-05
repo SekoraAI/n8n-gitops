@@ -616,6 +616,79 @@ def apply_credential_map(wf: Mapping[str, Any], cmap: Mapping[str, Mapping[str, 
     return out, changed
 
 
+# --------------------------------------------------------------------------- #
+# References between workflows (sub-workflow calls, error workflows)
+# --------------------------------------------------------------------------- #
+
+EXECUTE_WORKFLOW_TYPE = "n8n-nodes-base.executeWorkflow"
+
+
+def _execute_workflow_ref(node: Any) -> Optional[Dict[str, Any]]:
+    """The ``workflowId`` resource locator of an Execute Workflow node, if it has one."""
+    if not isinstance(node, dict) or node.get("type") != EXECUTE_WORKFLOW_TYPE:
+        return None
+    params = node.get("parameters")
+    ref = params.get("workflowId") if isinstance(params, dict) else None
+    if isinstance(ref, dict) and ref.get("cachedResultName"):
+        return ref
+    return None
+
+
+def workflow_references(wf: Mapping[str, Any], repo_names: Iterable[str]) -> Dict[str, List[str]]:
+    """Names of repo workflows that ``wf`` refers to, split into ``calls``
+    (Execute Workflow nodes, by ``cachedResultName``) and ``error`` (the
+    ``settings.errorWorkflow`` value, when it holds a repo workflow name)."""
+    names = set(repo_names)
+    calls = []
+    for node in wf.get("nodes") or []:
+        ref = _execute_workflow_ref(node)
+        if ref and ref["cachedResultName"] in names:
+            calls.append(str(ref["cachedResultName"]))
+    error_wf = (wf.get("settings") or {}).get("errorWorkflow")
+    return {"calls": sorted(set(calls)), "error": [error_wf] if error_wf in names else []}
+
+
+def resolve_workflow_references(
+    wf: Mapping[str, Any], name_to_id: Mapping[str, str], repo_names: Iterable[str]
+) -> Tuple[Dict[str, Any], List[str]]:
+    """Return a copy of ``wf`` with references to repo workflows pointed at their
+    instance ids, and the names that could not be resolved yet (workflows that
+    still have to be created). An unresolved ``errorWorkflow`` is dropped from
+    the copy, because n8n expects an id there."""
+    out = copy.deepcopy(dict(wf))
+    names = set(repo_names)
+    missing = []
+    for node in out.get("nodes") or []:
+        ref = _execute_workflow_ref(node)
+        if not ref or ref["cachedResultName"] not in names:
+            continue
+        target = name_to_id.get(ref["cachedResultName"])
+        if target is None:
+            missing.append(str(ref["cachedResultName"]))
+            continue
+        ref["value"] = str(target)
+        ref["mode"] = "list"
+        if "cachedResultUrl" in ref:
+            ref["cachedResultUrl"] = f"/workflow/{target}"
+    settings = out.get("settings")
+    if isinstance(settings, dict) and settings.get("errorWorkflow") in names:
+        target = name_to_id.get(settings["errorWorkflow"])
+        if target is None:
+            missing.append(str(settings.pop("errorWorkflow")))
+        else:
+            settings["errorWorkflow"] = str(target)
+    return out, sorted(set(missing))
+
+
+def name_error_workflow(wf: Dict[str, Any], id_to_name: Mapping[str, str]) -> Dict[str, Any]:
+    """Export side: replace an ``errorWorkflow`` id with the workflow's name, so
+    the file works on any instance (deploy turns it back into an id)."""
+    settings = wf.get("settings")
+    if isinstance(settings, dict) and str(settings.get("errorWorkflow")) in id_to_name:
+        settings["errorWorkflow"] = id_to_name[str(settings["errorWorkflow"])]
+    return wf
+
+
 def exit_with_config_error(exc: Exception) -> int:
     error(str(exc))
     return 1
