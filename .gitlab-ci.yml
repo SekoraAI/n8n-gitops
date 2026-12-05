@@ -44,10 +44,20 @@ default:
   # tags:
   #   - n8n-runner
 
+# The drift guard compares live n8n workflows with the Git history of their
+# files, so these jobs need git and the full history. A runner without internet
+# access can use an image that already contains git instead of `apk add`.
+.git-history:
+  variables:
+    GIT_DEPTH: "0"
+  before_script:
+    - command -v git >/dev/null || apk add --no-cache git >/dev/null
+
 # Jobs that talk to n8n with the protected N8N_API_KEY. Protected variables are
 # only available on protected branches, which is what keeps them away from
 # feature branches and fork merge requests.
 .n8n-protected:
+  extends: .git-history
   interruptible: false
   environment:
     name: $N8N_ENVIRONMENT_NAME
@@ -61,12 +71,15 @@ validate:
     - python3 -m unittest discover -s tests
 
 plan:
+  extends: .git-history
   stage: plan
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   # Uses N8N_PLAN_API_KEY (masked, NOT protected) so merge request pipelines can
   # read it. Anyone who can push a branch can read this key: give it to a
   # dedicated low-privilege n8n user. Without it the job prints "Skipped" and passes.
+  # Fails (exit 3) when someone changed a workflow directly in n8n and this branch
+  # doesn't have that change yet; the log says how to bring it in. See DEPLOYMENT.md.
   script:
     - python3 scripts/deploy_n8n.py --dry-run --target plan --skip-if-unconfigured
 
@@ -84,6 +97,10 @@ deploy:
         - scripts/**/*
         - .gitlab-ci.yml
     - if: $CI_PIPELINE_SOURCE =~ /^(web|schedule|api)$/ && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $N8N_JOB == "deploy"
+  # Stops (exit 3) without changing anything when a workflow was changed directly
+  # in n8n and the repo doesn't have that change yet. The log says what changed and
+  # what to do. To overwrite the n8n change on purpose, run a pipeline with the
+  # variables N8N_JOB=deploy and N8N_OVERWRITE_DRIFT=true. See DEPLOYMENT.md.
   script:
     - python3 scripts/deploy_n8n.py
 
@@ -101,8 +118,10 @@ import:
   script:
     - mkdir -p "$WORKFLOWS_DIR"
     - rm -rf /tmp/workflows-before && cp -R "$WORKFLOWS_DIR" /tmp/workflows-before
-    - python3 scripts/export_n8n.py --prune-stale
-    - python3 scripts/open_import_mr.py --before /tmp/workflows-before --after "$WORKFLOWS_DIR"
+    # --merge: bring in only what was changed in n8n; changes already on the
+    # default branch (even if not deployed yet) are kept.
+    - python3 scripts/export_n8n.py --prune-stale --merge --report /tmp/n8n-import-report.md
+    - python3 scripts/open_import_mr.py --before /tmp/workflows-before --after "$WORKFLOWS_DIR" --description-file /tmp/n8n-import-report.md
   artifacts:
     name: n8n-workflows-$CI_PIPELINE_ID
     # Exported workflows can contain business data: only project members with the

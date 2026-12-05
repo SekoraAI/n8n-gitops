@@ -30,6 +30,10 @@ on:
         type: choice
         options: [import, drift, deploy, prune]
         default: import
+      overwrite_drift:
+        description: "deploy only: overwrite changes made directly in n8n (see DEPLOYMENT.md)"
+        type: boolean
+        default: false
   # schedule:
   #   - cron: "17 3 * * *"   # nightly; see N8N_SCHEDULE_JOB above
 
@@ -77,7 +81,12 @@ jobs:
     env:
       N8N_PLAN_API_KEY: ${{ secrets.N8N_PLAN_API_KEY }}
     steps:
+      # Full history: the drift guard compares n8n with earlier versions of each file.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Fails (exit 3) when a workflow was changed directly in n8n and this branch
+      # doesn't have that change yet. See DEPLOYMENT.md.
       - run: python3 scripts/deploy_n8n.py --dry-run --target plan --skip-if-unconfigured
 
   # Did this push touch anything a deploy depends on? (GitLab: `changes:`.)
@@ -121,8 +130,14 @@ jobs:
       cancel-in-progress: false
     env:
       N8N_API_KEY: ${{ secrets.N8N_API_KEY }}
+      N8N_OVERWRITE_DRIFT: ${{ github.event_name == 'workflow_dispatch' && inputs.overwrite_drift && 'true' || '' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Stops (exit 3) without changing anything when a workflow was changed
+      # directly in n8n and the repo doesn't have that change yet. The run summary
+      # says what changed and what to do. See DEPLOYMENT.md.
       - run: python3 scripts/deploy_n8n.py
 
   import:
@@ -139,13 +154,17 @@ jobs:
       N8N_SOURCE_API_KEY: ${{ secrets.N8N_SOURCE_API_KEY }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Export from n8n
         env:
           BEFORE_DIR: ${{ runner.temp }}/workflows-before
+        # --merge: bring in only what was changed in n8n; changes already on the
+        # default branch (even if not deployed yet) are kept.
         run: |
           mkdir -p "$WORKFLOWS_DIR"
           rm -rf "$BEFORE_DIR" && cp -R "$WORKFLOWS_DIR" "$BEFORE_DIR"
-          python3 scripts/export_n8n.py --prune-stale
+          python3 scripts/export_n8n.py --prune-stale --merge --report "$RUNNER_TEMP/n8n-import-report.md"
       # Exported workflows can contain business data. Anyone with read access to
       # the repository can download run artifacts: keep the repository private.
       - uses: actions/upload-artifact@v4
@@ -162,7 +181,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.N8N_IMPORT_TOKEN || github.token }}
           N8N_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           BEFORE_DIR: ${{ runner.temp }}/workflows-before
-        run: python3 scripts/open_import_mr.py --before "$BEFORE_DIR" --after "$WORKFLOWS_DIR"
+        run: python3 scripts/open_import_mr.py --before "$BEFORE_DIR" --after "$WORKFLOWS_DIR" --description-file "$RUNNER_TEMP/n8n-import-report.md"
 
   prune:
     if: >-
@@ -189,4 +208,6 @@ jobs:
       N8N_API_KEY: ${{ secrets.N8N_API_KEY }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - run: python3 scripts/deploy_n8n.py --check-drift

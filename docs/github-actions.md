@@ -71,7 +71,9 @@ Pull requests from forks never get secrets, so `plan` skips there.
   `scripts/` or `.github/workflows/n8n.yml` changed. You can also run it by hand
   with job `deploy`.
 - **Drift check:** *Run workflow*, job `drift`. It fails when the instance
-  differs from the repo.
+  differs from the repo, and explains changes made directly in n8n.
+- **Overwrite changes made in n8n:** *Run workflow*, job `deploy`, tick
+  *overwrite changes made directly in n8n*. See [DEPLOYMENT.md](../DEPLOYMENT.md#6-the-change-in-n8n-should-be-thrown-away).
 - **Prune:** set the repository variable `N8N_PRUNE=true`, then *Run workflow*,
   job `prune`. Both are needed, as on GitLab.
 

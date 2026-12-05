@@ -115,9 +115,10 @@ Summary:
    configured) run.
 3. Merge. `deploy` applies the changes.
 
-Remember: **the repo is the source of truth.** A deploy overwrites edits made
-in the UI that were not imported first. Consider a nightly pipeline schedule
-with `N8N_JOB=drift` to catch them.
+Remember: **the repo is the source of truth.** If a workflow was changed in the
+UI and not imported, the deploy stops instead of overwriting it, and explains
+what to do. A nightly pipeline schedule with `N8N_JOB=drift` tells you sooner.
+See [DEPLOYMENT.md](../DEPLOYMENT.md) for each scenario.
 
 ## Try it on a test instance first
 

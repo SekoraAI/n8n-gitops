@@ -17,17 +17,25 @@ Options:
   --confirm-prune         actually archive/delete them (only with --prune)
   --continue-on-error     keep going after a failed workflow (default: stop)
 
-Exit codes: 0 success, 1 failure, 2 drift detected (--check-drift only).
+Drift guard: before writing, every workflow the deploy would change is compared
+with its file's Git history. If someone changed it directly in n8n and the repo
+doesn't have that change yet, the deploy stops (exit 3), explains what changed
+and what to do. N8N_OVERWRITE_DRIFT=true overwrites the n8n changes instead.
+A dry run (the merge request `plan` job) reports the same and also exits 3.
+
+Exit codes: 0 success, 1 failure, 2 drift detected (--check-drift only),
+3 stopped to protect changes made directly in n8n.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -42,6 +50,8 @@ from n8n_client import (  # noqa: E402
     api_body,
     apply_credential_map,
     content_differences,
+    env_bool,
+    env_str,
     error,
     in_scope,
     is_archived,
@@ -54,6 +64,11 @@ from n8n_client import (  # noqa: E402
     workflow_meta,
 )
 from validate_workflows import Allowlist, instance_hosts_from_env, validate_files  # noqa: E402
+from drift import OVERRIDE_VAR, ManualEdit, inspect, render_report  # noqa: E402
+from git_history import GitHistory, GitUnavailable, NotARepository  # noqa: E402
+
+EXIT_DRIFT = 2
+EXIT_PROTECTED = 3
 
 
 class PlanError(Exception):
@@ -307,6 +322,59 @@ def _restore_activation(client: N8nClient, wf: Mapping[str, Any]) -> None:
         error(f"could not re-activate {wf.get('name')!r} after a failed archive; it is now inactive: {exc}")
 
 
+def find_manual_edits(
+    plan: Plan,
+    instance: List[Dict[str, Any]],
+    raw_files: Mapping[Path, Dict[str, Any]],
+    cmap: Optional[Mapping[str, Any]],
+    settings: Settings,
+) -> Tuple[List[ManualEdit], Optional[str], bool]:
+    """Changes made in n8n that this deploy would overwrite.
+
+    Returns (edits, problem, shallow). ``problem`` is set when Git history could
+    not be read although some workflow would be overwritten."""
+    candidates = [a for a in plan.actions if a.target_id and (a.kind == "update" or a.activation)]
+    if not candidates:
+        return [], None, False
+    try:
+        history = GitHistory(settings.workflows_dir)
+    except NotARepository as exc:
+        warn(f"drift guard skipped: {exc}. Changes made directly in n8n are not protected.")
+        return [], None, False
+    except GitUnavailable as exc:
+        return [], f"cannot read Git history to protect changes made directly in n8n: {exc}", False
+    by_id = {str(wf.get("id")): wf for wf in instance}
+    track_active = settings.activate == "respect-file"
+    edits = []
+    for a in candidates:
+        live = by_id.get(str(a.target_id))
+        if live is None:
+            continue
+        edit = inspect(a.path, raw_files[a.path], live, history, cmap, track_active)
+        if edit:
+            edits.append(edit)
+    return edits, None, history.shallow
+
+
+def publish_report(text: str, environ: Optional[Mapping[str, str]]) -> None:
+    log("")
+    for line in text.splitlines():
+        log(line)
+    summary = env_str("GITHUB_STEP_SUMMARY", "", environ)
+    if summary:
+        try:
+            with open(summary, "a", encoding="utf-8") as fh:
+                fh.write(text + "\n")
+        except OSError as exc:
+            warn(f"could not write the GitHub step summary: {exc}")
+
+
+SHALLOW_HINT = (
+    "This checkout has incomplete Git history (a shallow clone), so an older deployed version may have been "
+    "missed. Fetch full history (GitLab: GIT_DEPTH: 0; GitHub: actions/checkout with fetch-depth: 0)."
+)
+
+
 def print_summary(plan: Plan) -> int:
     """Print the per-workflow results and totals. Returns failed + not-run count."""
     counts: Dict[str, int] = defaultdict(int)
@@ -379,6 +447,7 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
     if report.errors:
         error(f"validation failed with {len(report.errors)} error(s); nothing was deployed")
         return 1
+    raw_files = {f.path: copy.deepcopy(f.data) for f in files}
     if cmap:
         total = 0
         for wf_file in files:
@@ -417,20 +486,49 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
             + ", ".join(repr(wf.get("name")) for wf in plan.instance_only)
         )
 
+    # 4. Drift guard: changes made directly in n8n that this would overwrite.
+    overridden = env_bool(OVERRIDE_VAR, False, environ)
+    edits, problem, shallow = find_manual_edits(plan, instance, raw_files, cmap, settings)
+    context = "check" if args.check_drift else "plan" if dry_run else "deploy"
+    if edits:
+        publish_report(render_report(edits, context, overridden=overridden and context == "deploy"), environ)
+        if shallow:
+            warn(SHALLOW_HINT)
+    if problem:
+        if context == "deploy" and not overridden:
+            error(
+                problem + ". Nothing was deployed. Install git in the job image and fetch full history, "
+                f"or set {OVERRIDE_VAR}=true to deploy without this check."
+            )
+            return 1
+        warn(problem)
+
     if args.check_drift:
         drift = plan.has_drift(args.strict_drift)
         log("")
-        log("Drift detected: the instance differs from the repo." if drift else "No drift: the instance matches the repo.")
-        return 2 if drift else 0
+        if edits:
+            log(f"Drift detected: {len(edits)} workflow(s) were changed directly in n8n (see above).")
+        if drift and len(edits) < sum(1 for a in plan.actions if a.kind in ("create", "update") or a.activation):
+            log("Drift detected: the repo has changes that are not deployed yet.")
+        if not drift:
+            log("No drift: the instance matches the repo.")
+        return EXIT_DRIFT if drift else 0
 
     if dry_run:
         if args.prune:
             prune(plan, client, settings, confirm=False, dry_run=True)
         log("")
         log("Dry run: no changes were made.")
+        if edits and not overridden:
+            error(f"{len(edits)} workflow(s) were changed directly in n8n; see 'What to do next' above")
+            return EXIT_PROTECTED
         return 0
 
-    # 4. Apply.
+    if edits and not overridden:
+        error(f"deploy stopped: {len(edits)} workflow(s) were changed directly in n8n; see 'What to do next' above")
+        return EXIT_PROTECTED
+
+    # 5. Apply.
     execute(plan, client, settings, args.continue_on_error)
     failures = print_summary(plan)
     if failures:

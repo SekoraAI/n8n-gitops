@@ -75,10 +75,15 @@ GitHub: [docs/github-actions.md](docs/github-actions.md).
 
 ## The one rule
 
-**The repo is the source of truth.** A deploy overwrites edits made directly in
-the n8n UI. If you edit in the UI, run `import` (or `export_n8n.py`) and
-merge that *before* the next deploy. The scheduled `drift-check` job can tell
-you when the instance and the repo disagree.
+**The repo is the source of truth**, and changes made directly in n8n are
+protected until they are in it. Before a deploy writes anything, it checks
+each workflow against its file's Git history. If someone changed a workflow
+in n8n and the repo doesn't have that change, the deploy **stops**, shows what
+changed, and says how to bring it into Git. `import` merges it in without
+undoing the repo's own changes. Merge requests get the same check in `plan`.
+
+[DEPLOYMENT.md](DEPLOYMENT.md) has the day-to-day steps and what to do in each
+drift scenario.
 
 ## Pipeline
 
@@ -88,9 +93,9 @@ table uses GitLab terms; see [the differences on GitHub](docs/github-actions.md#
 | Job | When | What |
 |---|---|---|
 | `validate` | every pipeline | JSON and structure checks, secret scan, unit tests. No network. |
-| `plan` | merge requests | Dry run against n8n using `N8N_PLAN_API_KEY`. Skips cleanly without it. |
-| `deploy` | default branch, when `workflows/`, `scripts/` or the CI file changed (only once `N8N_URL` is set) | Creates and updates workflows, then sets their activation. |
-| `import` | manual ▶ on default-branch pipelines, or a schedule with `N8N_JOB=import` | Exports from n8n, then opens an MR or saves an artifact. |
+| `plan` | merge requests | Dry run against n8n using `N8N_PLAN_API_KEY`. Fails if the branch is missing a change made directly in n8n. Skips cleanly without the key. |
+| `deploy` | default branch, when `workflows/`, `scripts/` or the CI file changed (only once `N8N_URL` is set) | Creates and updates workflows, then sets their activation. Stops first if that would overwrite a change made in n8n. |
+| `import` | manual ▶ on default-branch pipelines, or a schedule with `N8N_JOB=import` | Merges what changed in n8n into the repo files, then opens an MR or saves an artifact. |
 | `prune` | manual, only if `N8N_PRUNE=true` | Archives or deletes instance workflows that are not in the repo. |
 | `drift-check` | manual ▶ on *Run pipeline*, or a schedule with `N8N_JOB=drift` (for example, nightly) | Fails if the instance differs from the repo. |
 
@@ -106,7 +111,7 @@ All scripts read the same variables and accept `--help`.
 
 | Script | Purpose |
 |---|---|
-| `scripts/export_n8n.py` | n8n → `workflows/` (`--dry-run`, `--prune-stale`, `--output-dir`) |
+| `scripts/export_n8n.py` | n8n → `workflows/` (`--merge`, `--dry-run`, `--prune-stale`, `--output-dir`) |
 | `scripts/deploy_n8n.py` | `workflows/` → n8n (`--dry-run`, `--check-drift`, `--prune --confirm-prune`, `--continue-on-error`) |
 | `scripts/validate_workflows.py` | Offline validation and secret scan |
 | `scripts/open_import_mr.py` | Used by the `import` job to open a merge request (GitLab) or pull request (GitHub) |
@@ -114,6 +119,7 @@ All scripts read the same variables and accept `--help`.
 ## Documentation
 
 - [Getting started](docs/getting-started.md)
+- [Deploying and drift scenarios](DEPLOYMENT.md): happy path, and what to do when n8n and Git disagree
 - [GitHub Actions](docs/github-actions.md): setup and differences from GitLab
 - [Configuration reference](docs/configuration.md): every variable and the workflow file format
 - [Credentials](docs/credentials.md): credential ids across instances and `N8N_CREDENTIAL_MAP`
@@ -142,7 +148,7 @@ error body, which the scripts print verbatim.
 - Other CI ports (GitLab CI and GitHub Actions are supported)
 - A prebuilt container image
 - Syncing credentials, variables and tags as first-class objects
-- Two-way sync and conflict resolution beyond the normal Git workflow
+- Fully automatic two-way sync (changes made in n8n are merged into Git through a merge request, by design)
 - Workflow execution tests
 - Preserving newer workflow fields (for example `description`, `nodeGroups`)
 
