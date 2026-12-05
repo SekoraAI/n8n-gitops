@@ -84,9 +84,17 @@ def shannon_entropy(value: str) -> float:
     return -sum((c / total) * math.log2(c / total) for c in counts.values())
 
 
+# "<scheme> <credential>" as used in Authorization-style headers: "API-Key abc…",
+# "Token abc…", "Basic dXNl…", "SSWS abc…". Only the credential part is judged.
+AUTH_SCHEME_VALUE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,30}\s+(\S+)$")
+
+
 def looks_like_literal_secret(value: str) -> bool:
     """Heuristic for a hardcoded secret value next to a sensitive key."""
     value = value.strip()
+    scheme = AUTH_SCHEME_VALUE.match(value)
+    if scheme and not value.startswith("="):
+        value = scheme.group(1)
     if not 16 <= len(value) <= 1024:
         return False
     if value.startswith("=") or "{{" in value or "$env" in value or "$credentials" in value:

@@ -108,6 +108,24 @@ class SecretTests(unittest.TestCase):
         }
         self.assertEqual(vw.scan_secrets(data), [])
 
+    def test_auth_scheme_literals(self):
+        # Header values like "API-Key <key>" contain a space, which used to hide them.
+        for value in ("API-Key 4f1c9e2ab7d35e8f0c6a1b9d2e7f4a3c5b8d1e6f",
+                      "Token Zk3pQ9vX2mL7tR4wB8nC1yH6", "Basic dXNlcjpzM2NyZXRQYXNzd29yZDEyMw=="):
+            params = {"headerParameters": {"parameters": [{"name": "Authorization", "value": value}]}}
+            self.assertEqual(len(vw.scan_secrets(params)), 1, value)
+        self.assertEqual(len(vw.scan_secrets({"apiKey": "Key Zk3pQ9vX2mL7tR4wB8nC1yH6"})), 1)
+
+    def test_auth_scheme_non_secrets(self):
+        data = {
+            "headerParameters": {"parameters": [
+                {"name": "Authorization", "value": "=API-Key {{ $json.key }}"},
+                {"name": "Authorization", "value": "Bearer short"},
+                {"name": "X-Api-Key-Hint", "value": "Paste your API key into the credential"},
+            ]},
+        }
+        self.assertEqual(vw.scan_secrets(data), [])
+
     def test_bearer_literal(self):
         self.assertEqual(len(vw.scan_secrets({"h": "Bearer abcdefghijklmnopqrstuvwxyz123456"})), 1)
 
