@@ -3,6 +3,9 @@
 This walkthrough goes from an empty GitLab project to automatic deploys.
 It takes about 15 minutes.
 
+Using GitHub? Replace steps 1 and 3 below with steps 1–3 of
+[github-actions.md](github-actions.md). The n8n steps are the same.
+
 ## 1. Create your private project
 
 Your real workflows belong in a **private** project. Either:

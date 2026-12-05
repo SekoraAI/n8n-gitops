@@ -21,7 +21,9 @@ python3 scripts/validate_workflows.py examples
 ```
 
 GitHub Actions (`.github/workflows/test.yml`) runs the same checks on every
-pull request, on Python 3.9 and 3.13.
+pull request, on Python 3.9 and 3.13. `.github/workflows/n8n.yml` is the
+product's GitHub pipeline; in this repository it only validates, because no
+`N8N_URL` is set.
 
 The tests start an in-process fake n8n server (`tests/fake_n8n.py`) on
 `127.0.0.1` with a random port. No network access or Docker is needed.
@@ -73,4 +75,7 @@ Development happens on GitHub: https://github.com/SekoraAI/n8n-gitops
 - Keep `docs/` in sync with new variables or flags.
 - If you change `.gitlab-ci.yml`, check it with GitLab's CI lint
   (*Build → Pipeline editor → Validate* in any GitLab project).
+- If you change `.github/workflows/n8n.yml`, run
+  [actionlint](https://github.com/rhysd/actionlint) on it, and keep the jobs in
+  step with `.gitlab-ci.yml`.
 - One topic per pull request, please.

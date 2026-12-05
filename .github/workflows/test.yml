@@ -1,5 +1,6 @@
-# Checks for this template's own code. The product itself is a GitLab CI
-# pipeline (.gitlab-ci.yml); this workflow only tests the scripts on GitHub.
+# Checks for this template's own code, on several Python versions. The product
+# pipelines are .gitlab-ci.yml and .github/workflows/n8n.yml. In your own copy
+# you can delete this file: n8n.yml's `validate` job runs the same checks.
 name: test
 
 on:

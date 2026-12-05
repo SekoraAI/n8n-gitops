@@ -1,7 +1,9 @@
 # Configuration reference
 
 Everything is configured with environment variables. In GitLab, set them as
-CI/CD variables (*Settings → CI/CD → Variables*). Never commit them.
+CI/CD variables (*Settings → CI/CD → Variables*). In GitHub, set settings as
+repository variables and keys as secrets; see
+[github-actions.md](github-actions.md#3-add-variables-and-secrets). Never commit them.
 
 Locally, either export them in your shell or put them in a `.env` file
 (`cp .env.example .env`). The scripts read `.env` from the current directory,
@@ -48,11 +50,15 @@ variable* flag. **Anyone who can push a branch to the project can read this key*
 Merge requests from forks run in the fork's project, which has none of your
 variables, so `plan` skips there too.
 
+On GitHub, `N8N_PLAN_API_KEY` is a repository secret. The same trade-off
+applies: every pull request from a branch of the repository can read it, and
+pull requests from forks can't.
+
 ## Behavior flags (all optional)
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `WORKFLOWS_DIR` | `workflows` | Directory holding workflow JSON files (searched recursively). If you change it, also change the `changes:` paths of `deploy` in `.gitlab-ci.yml`. |
+| `WORKFLOWS_DIR` | `workflows` | Directory holding workflow JSON files (searched recursively). If you change it, also change the `changes:` paths of `deploy` in `.gitlab-ci.yml`, or `WORKFLOWS_DIR` in `.github/workflows/n8n.yml`. |
 | `N8N_MATCH_BY` | `name` | How repo files are matched to instance workflows: `name` or `id`. See [Matching](#matching). |
 | `N8N_ACTIVATE` | `respect-file` | `respect-file`: follow each file's `active`. `always`: activate everything (workflows that can't be activated get a warning, not a failure). `never`: make sure every deployed workflow is **inactive**. `ignore`: never change activation. |
 | `N8N_PRUNE` | `false` | Must be `true` before anything can be pruned. See [Pruning](#pruning). |
@@ -71,13 +77,16 @@ variables, so `plan` skips there too.
 | Variable | Purpose |
 |---|---|
 | `GITLAB_API_TOKEN` | Project access token with the `api` scope and the Developer role or higher. **Masked + protected.** With it, `import` creates the branch `import/n8n-<timestamp>` and opens a merge request. Without it, the exported files are kept as a job artifact for 7 days, downloadable by Developers and above. |
+| `N8N_IMPORT_TOKEN` | GitHub only, optional secret. Fine-grained token with *Contents* and *Pull requests* write access. Without it, `import` uses the built-in `GITHUB_TOKEN`, whose pull requests don't start checks. See [github-actions.md](github-actions.md#import-pull-requests). |
 
 ## Pipeline control
 
 | Variable | Purpose |
 |---|---|
 | `N8N_JOB` | Set on a pipeline schedule to run a job unattended: `deploy`, `import`, or `drift`. For one-off runs you don't need it: use *Run pipeline* and press ▶ on the job. New GitLab projects block pipeline variables by default (*Settings → CI/CD → Variables → Minimum role to use pipeline variables*); allow at least the schedule owner's role. |
-| `N8N_ENVIRONMENT_NAME` | GitLab environment name used by the n8n jobs (default `production`). Lets environment-scoped variables apply. See [multi-environment.md](multi-environment.md). |
+| `N8N_SCHEDULE_JOB` | GitHub only. What a scheduled run does: `drift` (default), `deploy` or `import`. |
+| `N8N_RUNNER` | GitHub only. Runner label for the jobs that talk to n8n (default `ubuntu-latest`). See [github-actions.md](github-actions.md#private-network-self-hosted-runner). |
+| `N8N_ENVIRONMENT_NAME` | GitLab or GitHub environment name used by the n8n jobs (default `production`). Lets environment-scoped variables apply. See [multi-environment.md](multi-environment.md). |
 
 ## Matching
 
