@@ -143,3 +143,25 @@ Active workflows are deactivated first. In `archive` mode, if the instance has
 no archive endpoint, the job stops with a clear message and re-activates the
 workflow, and nothing is deleted. Without pruning, every deploy prints a warning
 listing the instance-only workflows.
+
+## Sub-workflows and error workflows
+
+Workflow ids differ between n8n instances, so repo files refer to other
+workflows **by name**:
+
+- Execute Workflow nodes: `workflowId` is a resource locator whose
+  `cachedResultName` is the called workflow's name, for example
+  `{"__rl": true, "mode": "list", "value": "", "cachedResultName": "Send invoice"}`.
+- Error workflow: `settings.errorWorkflow` holds the error workflow's name.
+
+When the named workflow is in the repo, deploy replaces the reference with that
+workflow's id on the target instance. It deploys called workflows before their
+callers, and when two workflows refer to each other (an error workflow that
+calls a workflow using it), it sends them once and links the references in a
+second pass. A name that is not in the repo is left unchanged. `export` writes
+error workflows back as names, and keeps each file in its existing
+subdirectory of `WORKFLOWS_DIR`.
+
+On n8n versions with published workflow versions, a workflow can only be
+activated when the workflows it calls are published, so set `"active": true`
+on called workflows (see [troubleshooting.md](troubleshooting.md)).

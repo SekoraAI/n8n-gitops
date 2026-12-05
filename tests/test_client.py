@@ -110,6 +110,15 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(self.client.get_server_version(), "1.0.0-fake")
 
 
+class ApiErrorTests(unittest.TestCase):
+    def test_403_on_write_hints_at_scopes(self):
+        err = str(nc.N8nApiError("POST", "/workflows", 403, '{"message":"Forbidden"}'))
+        self.assertIn("workflow:create", err)
+        self.assertIn("--dry-run", err)
+        self.assertNotIn("scope", str(nc.N8nApiError("GET", "/workflows", 403, "Forbidden")))
+        self.assertNotIn("scope", str(nc.N8nApiError("POST", "/workflows", 400, "bad")))
+
+
 class HelperTests(unittest.TestCase):
     def test_slugify(self):
         self.assertEqual(nc.slugify("My Workflow: Daily Report!"), "my-workflow-daily-report")

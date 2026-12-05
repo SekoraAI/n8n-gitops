@@ -75,7 +75,11 @@ class N8nApiError(Exception):
         self.status = status
         self.body = body
         where = f"HTTP {status}" if status is not None else "no response"
-        super().__init__(f"{method} {path} failed ({where}): {body}")
+        hint = ""
+        if status == 403 and method in ("POST", "PUT", "DELETE"):
+            hint = (" (the API key may lack the write scope for this call, such as workflow:create, "
+                    "workflow:update or workflow:activate; a read-only key passes --dry-run)")
+        super().__init__(f"{method} {path} failed ({where}): {body}{hint}")
 
 
 # --------------------------------------------------------------------------- #

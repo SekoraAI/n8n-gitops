@@ -42,6 +42,19 @@ settings keys and prints `n8n rejected workflow settings; retrying without
 unsupported keys: ...`. Later plans show "ignoring settings this instance does
 not store" for those keys and don't report them as changes.
 
+**`POST /workflows failed (HTTP 403): Forbidden` (or PUT)**
+The API key can read but not write. A read-only key passes `--dry-run` and
+then fails the real deploy. Give the key the write scopes listed in
+[getting-started.md](getting-started.md) (`workflow:create`, `workflow:update`,
+`workflow:activate`, `workflow:deactivate`), and update the CI/CD variable too.
+
+**`Cannot publish workflow: Node "X" references workflow ... which is not published`**
+Newer n8n versions only publish (activate) a workflow when every workflow it
+calls with Execute Workflow is published too. Set `"active": true` in the files
+of the called workflows. They have no trigger of their own, so being active
+only means "published": they still run only when called. Deploy sends callees
+before their callers, so one deploy publishes them in the right order.
+
 **`N workflows on the instance are named 'X'`**
 With `N8N_MATCH_BY=name`, names must be unique on the instance. Rename or
 archive the duplicates in n8n, or switch to `N8N_MATCH_BY=id`. The deploy stops
@@ -53,7 +66,9 @@ trigger). Set `"active": false` in the file. With `N8N_ACTIVATE=always` this is
 only a warning.
 
 **Every deploy shows `update` for the same workflow**
-Compare the file with a fresh export (`export_n8n.py --output-dir /tmp/x`). If
+Deploy already ignores the `webhookId` n8n assigns to Webhook, Wait and Form
+nodes that have none in the repo file (and keeps sending it, so the URLs stay
+the same). For anything else, compare the file with a fresh export (`export_n8n.py --output-dir /tmp/x`). If
 your n8n version rewrites some node field on save, re-import so the repo holds
 the stored form. Please open an issue with the field name.
 
