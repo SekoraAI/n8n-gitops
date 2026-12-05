@@ -1,7 +1,7 @@
-# n8n GitOps for GitLab
+# n8n GitOps for GitLab and GitHub
 
 Keep your self-hosted [n8n](https://n8n.io) workflows in Git, review changes in
-merge requests, and let GitLab CI deploy them to n8n.
+merge requests, and let GitLab CI or GitHub Actions deploy them to n8n.
 
 > [!IMPORTANT]
 > **Keep your own copy PRIVATE.** This public project is a template. Exported
@@ -32,6 +32,10 @@ Safe by default: merge requests only dry-run, deploys run only from the default
 Python 3 standard library only, so there is nothing to install.
 
 ## Quick start (about 15 minutes)
+
+These steps are for GitLab. On GitHub, follow
+[docs/github-actions.md](docs/github-actions.md): same jobs, same scripts, set up
+with an environment, repository variables and secrets.
 
 1. **Create a private copy in GitLab.** *New project → Import project → Repository
    by URL*, enter `https://github.com/SekoraAI/n8n-gitops.git`, set visibility to
@@ -67,6 +71,7 @@ Python 3 standard library only, so there is nothing to install.
    the `validate` job (and the `plan` job, if configured), then merge to deploy.
 
 Full walkthrough: [docs/getting-started.md](docs/getting-started.md).
+GitHub: [docs/github-actions.md](docs/github-actions.md).
 
 ## The one rule
 
@@ -76,6 +81,9 @@ merge that *before* the next deploy. The scheduled `drift-check` job can tell
 you when the instance and the repo disagree.
 
 ## Pipeline
+
+The jobs are the same in `.gitlab-ci.yml` and `.github/workflows/n8n.yml`. The
+table uses GitLab terms; see [the differences on GitHub](docs/github-actions.md#differences-from-gitlab).
 
 | Job | When | What |
 |---|---|---|
@@ -101,11 +109,12 @@ All scripts read the same variables and accept `--help`.
 | `scripts/export_n8n.py` | n8n → `workflows/` (`--dry-run`, `--prune-stale`, `--output-dir`) |
 | `scripts/deploy_n8n.py` | `workflows/` → n8n (`--dry-run`, `--check-drift`, `--prune --confirm-prune`, `--continue-on-error`) |
 | `scripts/validate_workflows.py` | Offline validation and secret scan |
-| `scripts/open_import_mr.py` | Used by the `import` job to open a merge request |
+| `scripts/open_import_mr.py` | Used by the `import` job to open a merge request (GitLab) or pull request (GitHub) |
 
 ## Documentation
 
 - [Getting started](docs/getting-started.md)
+- [GitHub Actions](docs/github-actions.md): setup and differences from GitLab
 - [Configuration reference](docs/configuration.md): every variable and the workflow file format
 - [Credentials](docs/credentials.md): credential ids across instances and `N8N_CREDENTIAL_MAP`
 - [Multiple environments](docs/multi-environment.md): dev and prod
@@ -130,7 +139,7 @@ error body, which the scripts print verbatim.
 
 ## Roadmap (not in v1)
 
-- GitHub Actions and other CI ports
+- Other CI ports (GitLab CI and GitHub Actions are supported)
 - A prebuilt container image
 - Syncing credentials, variables and tags as first-class objects
 - Two-way sync and conflict resolution beyond the normal Git workflow
@@ -140,6 +149,6 @@ error body, which the scripts print verbatim.
 ## Contributing and security
 
 This template is developed on GitHub (issues and pull requests welcome) and
-runs on GitLab CI in your own private copy.
+runs on GitLab CI or GitHub Actions in your own private copy.
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 Licensed under the [MIT License](LICENSE).

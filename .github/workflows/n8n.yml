@@ -1,0 +1,192 @@
+# n8n GitOps pipeline for GitHub Actions. The GitLab version is .gitlab-ci.yml;
+# both run the same scripts. Setup: docs/github-actions.md.
+#
+# Jobs
+#   validate     every run                offline validation + secret scan + unit tests
+#   plan         pull requests            dry-run against n8n (needs N8N_PLAN_API_KEY; skips cleanly without it)
+#   deploy       default branch pushes    deploy workflows/ to n8n (when workflows/, scripts/ or this file changed)
+#   import       Run workflow / schedule  export n8n -> pull request, plus a run artifact
+#   prune        Run workflow, N8N_PRUNE  archive/delete instance workflows that are not in the repo
+#   drift-check  Run workflow / schedule  fails when the instance differs from the repo
+#
+# On demand: Actions > n8n > Run workflow, pick a job.
+# Unattended: uncomment `schedule:` below. Scheduled runs do drift-check unless
+# the repository variable N8N_SCHEDULE_JOB says deploy or import.
+#
+# Configuration: repository variables (Settings > Secrets and variables >
+# Actions > Variables) and secrets. N8N_API_KEY belongs to the `production`
+# environment, limited to the default branch. Nothing secret belongs in this file.
+
+name: n8n
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      job:
+        description: Job to run
+        type: choice
+        options: [import, drift, deploy, prune]
+        default: import
+  # schedule:
+  #   - cron: "17 3 * * *"   # nightly; see N8N_SCHEDULE_JOB above
+
+permissions:
+  contents: read
+
+env:
+  WORKFLOWS_DIR: workflows
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONUNBUFFERED: "1"
+  # Optional settings from repository variables. Unset variables arrive as empty
+  # strings, which the scripts treat as "use the default". See docs/configuration.md.
+  N8N_URL: ${{ vars.N8N_URL }}
+  N8N_SOURCE_URL: ${{ vars.N8N_SOURCE_URL }}
+  N8N_PLAN_URL: ${{ vars.N8N_PLAN_URL }}
+  N8N_MATCH_BY: ${{ vars.N8N_MATCH_BY }}
+  N8N_ACTIVATE: ${{ vars.N8N_ACTIVATE }}
+  N8N_PRUNE: ${{ vars.N8N_PRUNE }}
+  N8N_PRUNE_MODE: ${{ vars.N8N_PRUNE_MODE }}
+  N8N_INCLUDE_TAGS: ${{ vars.N8N_INCLUDE_TAGS }}
+  N8N_EXCLUDE_NAMES: ${{ vars.N8N_EXCLUDE_NAMES }}
+  N8N_CREDENTIAL_MAP: ${{ vars.N8N_CREDENTIAL_MAP }}
+  N8N_CA_BUNDLE: ${{ vars.N8N_CA_BUNDLE }}
+  N8N_INSECURE_TLS: ${{ vars.N8N_INSECURE_TLS }}
+  N8N_HTTP_TIMEOUT: ${{ vars.N8N_HTTP_TIMEOUT }}
+  N8N_DRY_RUN: ${{ vars.N8N_DRY_RUN }}
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/validate_workflows.py
+      - run: python3 -m unittest discover -s tests
+
+  plan:
+    if: github.event_name == 'pull_request'
+    needs: validate
+    # Self-hosted runner for a private n8n: set the repository variable N8N_RUNNER
+    # to its label. See docs/github-actions.md.
+    runs-on: ${{ vars.N8N_RUNNER || 'ubuntu-latest' }}
+    # N8N_PLAN_API_KEY is a repository secret, so pull requests from branches of
+    # this repo can read it: give it to a low-privilege n8n user. Pull requests
+    # from forks get no secrets, so the job prints "Skipped" and passes.
+    env:
+      N8N_PLAN_API_KEY: ${{ secrets.N8N_PLAN_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/deploy_n8n.py --dry-run --target plan --skip-if-unconfigured
+
+  # Did this push touch anything a deploy depends on? (GitLab: `changes:`.)
+  changes:
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    outputs:
+      deploy: ${{ steps.diff.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            echo "Previous commit unknown (new branch or force push): deploying."
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          elif git diff --quiet "$BEFORE" HEAD -- "$WORKFLOWS_DIR" scripts .github/workflows/n8n.yml; then
+            echo "No changes in $WORKFLOWS_DIR/, scripts/ or the workflow file: skipping deploy."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy:
+    needs: [validate, changes]
+    # Runs only once N8N_URL is configured, so a fresh copy of the template has a
+    # green run. If N8N_URL is set but N8N_API_KEY is not, the job fails loudly.
+    if: >-
+      !cancelled() && needs.validate.result == 'success' && vars.N8N_URL != '' && (
+        (github.event_name == 'push' && needs.changes.outputs.deploy == 'true') ||
+        (github.event_name == 'workflow_dispatch' && inputs.job == 'deploy' && github.ref_name == github.event.repository.default_branch) ||
+        (github.event_name == 'schedule' && vars.N8N_SCHEDULE_JOB == 'deploy')
+      )
+    runs-on: ${{ vars.N8N_RUNNER || 'ubuntu-latest' }}
+    environment: ${{ vars.N8N_ENVIRONMENT_NAME || 'production' }}
+    concurrency:
+      group: n8n-deploy-${{ vars.N8N_ENVIRONMENT_NAME || 'production' }}
+      cancel-in-progress: false
+    env:
+      N8N_API_KEY: ${{ secrets.N8N_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/deploy_n8n.py
+
+  import:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.job == 'import' && github.ref_name == github.event.repository.default_branch) ||
+      (github.event_name == 'schedule' && vars.N8N_SCHEDULE_JOB == 'import')
+    runs-on: ${{ vars.N8N_RUNNER || 'ubuntu-latest' }}
+    environment: ${{ vars.N8N_ENVIRONMENT_NAME || 'production' }}
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      N8N_API_KEY: ${{ secrets.N8N_API_KEY }}
+      N8N_SOURCE_API_KEY: ${{ secrets.N8N_SOURCE_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Export from n8n
+        env:
+          BEFORE_DIR: ${{ runner.temp }}/workflows-before
+        run: |
+          mkdir -p "$WORKFLOWS_DIR"
+          rm -rf "$BEFORE_DIR" && cp -R "$WORKFLOWS_DIR" "$BEFORE_DIR"
+          python3 scripts/export_n8n.py --prune-stale
+      # Exported workflows can contain business data. Anyone with read access to
+      # the repository can download run artifacts: keep the repository private.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: n8n-workflows-${{ github.run_id }}
+          path: ${{ env.WORKFLOWS_DIR }}/
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Open pull request
+        env:
+          # Pull requests opened with the default GITHUB_TOKEN do not start other
+          # workflows, so `validate` won't run on them. A fine-grained token in
+          # N8N_IMPORT_TOKEN fixes that. See docs/github-actions.md.
+          GITHUB_TOKEN: ${{ secrets.N8N_IMPORT_TOKEN || github.token }}
+          N8N_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BEFORE_DIR: ${{ runner.temp }}/workflows-before
+        run: python3 scripts/open_import_mr.py --before "$BEFORE_DIR" --after "$WORKFLOWS_DIR"
+
+  prune:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.job == 'prune' && vars.N8N_PRUNE == 'true' &&
+      github.ref_name == github.event.repository.default_branch
+    runs-on: ${{ vars.N8N_RUNNER || 'ubuntu-latest' }}
+    environment: ${{ vars.N8N_ENVIRONMENT_NAME || 'production' }}
+    concurrency:
+      group: n8n-deploy-${{ vars.N8N_ENVIRONMENT_NAME || 'production' }}
+      cancel-in-progress: false
+    env:
+      N8N_API_KEY: ${{ secrets.N8N_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/deploy_n8n.py --prune --confirm-prune
+
+  drift-check:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.job == 'drift' && github.ref_name == github.event.repository.default_branch) ||
+      (github.event_name == 'schedule' && (vars.N8N_SCHEDULE_JOB || 'drift') == 'drift')
+    runs-on: ${{ vars.N8N_RUNNER || 'ubuntu-latest' }}
+    environment: ${{ vars.N8N_ENVIRONMENT_NAME || 'production' }}
+    env:
+      N8N_API_KEY: ${{ secrets.N8N_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/deploy_n8n.py --check-drift

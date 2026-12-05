@@ -22,6 +22,28 @@ class RecordingClient:
         return {}
 
 
+class GitHubRecordingClient:
+    def __init__(self, fail_pulls=None):
+        self.calls = []
+        self.fail_pulls = fail_pulls
+
+    def request(self, method, path, body=None):
+        self.calls.append((method, path, body))
+        if path.startswith("/git/ref/heads/"):
+            return {"object": {"sha": "base-sha"}}
+        if path.startswith("/git/commits/"):
+            return {"tree": {"sha": "base-tree"}}
+        if path == "/git/trees":
+            return {"sha": "new-tree"}
+        if path == "/git/commits":
+            return {"sha": "new-commit"}
+        if path == "/pulls":
+            if self.fail_pulls:
+                raise RuntimeError(self.fail_pulls)
+            return {"html_url": "https://github.com/acme/flows/pull/7"}
+        return {}
+
+
 def run(argv, env, client=None):
     out = io.StringIO()
     with redirect_stdout(out):
@@ -83,6 +105,70 @@ class ImportMrTests(unittest.TestCase):
         code, out = run(self.argv, self.env, RecordingClient(fail=True))
         self.assertEqual(code, 1)
         self.assertIn("403", out)
+
+
+
+class GitHubImportPrTests(unittest.TestCase):
+    setUp = ImportMrTests.setUp
+
+    def gh_env(self):
+        return {
+            "GITHUB_ACTIONS": "true",
+            "WORKFLOWS_DIR": "workflows",
+            "N8N_DEFAULT_BRANCH": "main",
+            "GITHUB_REPOSITORY": "acme/flows",
+            "GITHUB_SERVER_URL": "https://github.com",
+        }
+
+    def test_no_token_is_artifact_mode(self):
+        code, out = run(self.argv, self.gh_env())
+        self.assertEqual(code, 0)
+        self.assertIn("GITHUB_TOKEN is not set", out)
+        self.assertIn("pull request", out)
+
+    def test_opens_branch_and_pr(self):
+        client = GitHubRecordingClient()
+        code, out = run(self.argv, self.gh_env(), client)
+        self.assertEqual(code, 0, out)
+        paths = [(m, p) for m, p, _ in client.calls]
+        self.assertEqual(
+            paths,
+            [
+                ("GET", "/git/ref/heads/main"),
+                ("GET", "/git/commits/base-sha"),
+                ("POST", "/git/trees"),
+                ("POST", "/git/commits"),
+                ("POST", "/git/refs"),
+                ("POST", "/pulls"),
+            ],
+        )
+        tree = client.calls[2][2]
+        self.assertEqual(tree["base_tree"], "base-tree")
+        entries = {e["path"]: e for e in tree["tree"]}
+        self.assertIn("content", entries["workflows/added.json"])
+        self.assertIn("content", entries["workflows/changed.json"])
+        self.assertIsNone(entries["workflows/removed.json"]["sha"])
+        self.assertEqual(client.calls[3][2]["parents"], ["base-sha"])
+        ref = client.calls[4][2]
+        self.assertTrue(ref["ref"].startswith("refs/heads/import/n8n-"))
+        self.assertEqual(ref["sha"], "new-commit")
+        pr = client.calls[5][2]
+        self.assertEqual(pr["base"], "main")
+        self.assertEqual("refs/heads/" + pr["head"], ref["ref"])
+        self.assertIn("pull/7", out)
+
+    def test_pr_forbidden_gives_hint_and_compare_link(self):
+        client = GitHubRecordingClient(fail_pulls="GitHub API POST /pulls failed (HTTP 403): not permitted")
+        code, out = run(self.argv, self.gh_env(), client)
+        self.assertEqual(code, 1)
+        self.assertIn("https://github.com/acme/flows/compare/main...import/n8n-", out)
+        self.assertIn("Allow GitHub Actions to create and approve pull requests", out)
+
+    def test_no_changes(self):
+        client = GitHubRecordingClient()
+        code, _ = run(["--before", str(self.after), "--after", str(self.after)], self.gh_env(), client)
+        self.assertEqual(code, 0)
+        self.assertEqual(client.calls, [])
 
 
 if __name__ == "__main__":
