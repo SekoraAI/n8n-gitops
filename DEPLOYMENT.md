@@ -1,34 +1,41 @@
 # Deploying, and what to do when n8n and Git disagree
 
 This guide covers the normal path from a change to a running workflow, and the
-situations where someone changed a workflow directly in n8n. Setup is in the
-[README](README.md) and [docs/getting-started.md](docs/getting-started.md).
+situations where someone changed a workflow directly in n8n ("drift"). Setup is
+in the [README](README.md) and [docs/getting-started.md](docs/getting-started.md).
 
 ## How it works in one minute
 
 - **Git is the source of truth.** The `deploy` job makes n8n match the files on
   the default branch.
-- **A deploy never overwrites a change made directly in n8n without asking.**
-  Before it writes anything, it compares each workflow it would change with the
-  Git history of that workflow's file:
+- **A deploy never overwrites a change made directly in n8n.** Each deploy
+  records the commit it deployed on the workflow, as an n8n tag
+  `gitops:<commit>`. Before the next deploy writes anything, it compares each
+  workflow it would change with that commit's version of the file:
 
   | What n8n is running | Meaning | What happens |
   |---|---|---|
-  | The same as the file | Nothing to do | Skipped |
-  | An earlier committed version | n8n is behind; nothing would be lost | Deployed |
-  | Something never committed | Someone changed it in n8n | **Deploy stops**, explains, nothing is written |
+  | The same as the file | Nothing to do | Unchanged |
+  | The version that was deployed | n8n is behind; nothing would be lost | Deployed |
+  | Something else | Someone changed it in n8n | **That workflow is skipped** |
   | A change the file already includes | It was brought into Git already | Deployed |
 
-- **Changes made in n8n are brought into Git by merging, not by copying.**
-  `export_n8n.py --merge` (used by the `import` job) takes only what was changed
-  in n8n and merges it into the repo files. Changes already in Git stay, even
-  ones that are not deployed yet. It merges per node and per parameter, so a fix
-  to one node and a Git change to another node don't clash.
-- **The same check runs on merge requests.** The `plan` job fails when the
-  branch is missing a change made in n8n, so you find out before merging.
+- **One drifted workflow doesn't hold up the others.** The deploy skips it,
+  deploys every other workflow, then ends as failed (exit code 3) with a report:
+  which workflow, when n8n last saved it, what changed, and what to do.
+- **Changes made in n8n come into Git through their own merge request.** The
+  `import` job merges only what was changed in n8n into the files on the default
+  branch. Changes already in Git stay, even ones not deployed yet. It merges per
+  node and per parameter, so a fix to one node and a Git change to another
+  don't clash.
+- **A developer's merge request shows only the developer's changes.** The `plan`
+  job prints them in plain terms. It fails only when a workflow that merge
+  request changes was also changed in n8n. The fix is to import that change
+  into the default branch first, then update the branch.
 
 Exit codes of `deploy_n8n.py`: `0` done, `1` error, `2` drift found
-(`--check-drift`), `3` stopped to protect changes made in n8n.
+(`--check-drift`), `3` one or more workflows were not deployed, to protect
+changes made in n8n.
 
 ## Happy path
 
@@ -39,31 +46,35 @@ Exit codes of `deploy_n8n.py`: `0` done, `1` error, `2` drift found
    git switch main && git pull
    git switch -c change-order-sync
    ```
-2. Optional but recommended: bring in anything changed in n8n since the last
-   deploy, so you start from what is really running:
-   ```sh
-   python3 scripts/export_n8n.py --merge     # needs N8N_URL / N8N_API_KEY in .env
-   ```
-3. Edit `workflows/*.json`. Check locally:
+2. Edit `workflows/*.json`. Check locally:
    ```sh
    python3 scripts/validate_workflows.py
-   python3 scripts/deploy_n8n.py --dry-run   # optional: see the plan
+   python3 scripts/deploy_n8n.py --dry-run --changed-since main   # optional
    ```
-4. Commit, push, open a merge request. `validate` and `plan` run.
-5. Merge. `deploy` applies the change. The job log ends with a summary
+3. Commit, push, open a merge request. `validate` and `plan` run. `plan` prints
+   **What this merge request changes**, for example:
+   ```
+   ### 'Order sync' (workflows/order-sync.json)
+
+   ~ node 'HTTP Request' changed:
+       parameters.options.timeout: 10000 → 30000
+   + node 'Wait' added (n8n-nodes-base.wait)
+   + connection HTTP Request → Wait
+   ```
+4. Merge. `deploy` applies the change. The job log ends with a summary
    (`updated`, `unchanged`, ...).
 
 ### Change a workflow in the n8n UI (on purpose)
 
 Sometimes the editor is the easiest place to make a change. That's fine, as long
-as it goes through Git before the next deploy:
+as it goes through Git:
 
 1. Make the change in n8n and save it.
 2. Run the `import` job:
    - GitLab: *Build → Pipelines → Run pipeline* on the default branch, then ▶ on `import`.
    - GitHub: *Actions → n8n → Run workflow*, job `import`.
 
-   It opens a merge request with just that change.
+   It opens a merge request with just that change, described in plain terms.
 3. Review and merge it. The deploy that follows changes nothing, because n8n
    already runs that version.
 
@@ -81,6 +92,20 @@ each environment.
   tries to deploy.
 - Set `GITLAB_API_TOKEN` (GitLab) or allow Actions to open pull requests
   (GitHub), so `import` opens the merge request for you.
+- On n8n versions with API key scopes, give the deploy key the tag scopes
+  (`tag:list`, `tag:create`, `tag:delete`, `workflowTags:update`) so it can
+  record the deployed commit.
+
+### Workflows that people edit in n8n a lot
+
+The tool guarantees that nothing is overwritten. It can't stop a workflow from
+changing again while you work. For a workflow under active editing in n8n:
+
+- Agree a change freeze, or a deploy window when nobody is editing.
+- Run `import` just before the window and merge its merge request. One import
+  picks up every edit made so far.
+- Then merge and deploy. For a fixed time, use a scheduled pipeline with
+  `N8N_JOB=deploy` (GitLab) or `N8N_SCHEDULE_JOB=deploy` (GitHub).
 
 ## Drift scenarios
 
@@ -90,14 +115,14 @@ Every scenario below is covered by a test in `tests/test_drift.py`.
 
 *Someone fixed workflow A in n8n. Later a change to workflow B is merged.*
 
-**What you see:** the `deploy` job fails with
-`Deploy stopped: 1 workflow(s) were changed directly in n8n`. Nothing was
-deployed, B included. The log (and on GitHub, the run summary) shows:
+**What you see:** B is deployed. A is skipped, and the `deploy` job fails with
+`1 workflow(s) not deployed: they were changed directly in n8n`. The log (and
+on GitHub, the run summary) shows:
 
 ```
 ### 'Order sync' (workflows/order-sync.json, n8n id 42, last saved in n8n 2026-12-04 21:13 UTC)
 
-Changed in n8n, compared with the version from commit 1a2b3c4d (2026-12-01, Sam: 'Add retry'):
+Changed in n8n since it was deployed from commit 1a2b3c4d (2026-12-01, Sam: 'Add retry'):
 
 ~ node 'HTTP Request' changed:
     parameters.url: "https://api.example.com/v1" → "https://api.example.com/v2"
@@ -108,12 +133,10 @@ Changed in n8n, compared with the version from commit 1a2b3c4d (2026-12-01, Sam:
 followed by **What to do next**.
 
 **Resolve:**
-1. Run the `import` job (see above). It merges the fix into the files on the
-   default branch and opens a merge request containing only that fix. B's
-   change, which is on the default branch but not deployed, is kept.
+1. Run the `import` job (see above). It opens a merge request containing only
+   that fix.
 2. Review the merge request. If anything is unclear, ask whoever made the fix.
-3. Merge it. The deploy runs again and deploys both the fix (unchanged, n8n
-   already has it) and B's change.
+3. Merge it. The deploy runs again and passes.
 
 No access to the `import` job? Do it locally:
 ```sh
@@ -122,28 +145,44 @@ python3 scripts/export_n8n.py --merge
 git commit -am "Bring in fix made in n8n" && git push -u origin HEAD
 ```
 
-### 2. Fix in n8n while a merge request is open
+### 2. Fix in n8n while a merge request for the same workflow is open
 
 *A developer branched, edited workflow A and opened a merge request. Meanwhile
 the client changed A in n8n.*
 
 **What you see:** the merge request's `plan` job fails with
-`This merge request is missing 1 change(s) made directly in n8n`, showing the
-client's change.
+`This merge request changes 1 workflow(s) that were also changed directly in n8n`,
+and shows the client's change.
 
-**Resolve on the same branch (recommended):**
-```sh
-python3 scripts/export_n8n.py --merge     # on the feature branch
-git diff                                  # check: your changes + the client's
-git commit -am "Bring in the client's change from n8n" && git push
-```
-The pipeline runs again and `plan` passes. Merge as usual.
+**Resolve:**
+1. Run the `import` job. The client's change gets its own merge request against
+   the default branch.
+2. Review and merge that one.
+3. Update the developer's branch from the default branch:
+   ```sh
+   git fetch && git rebase origin/main     # or: git merge origin/main
+   git push --force-with-lease             # after a rebase
+   ```
+   The pipeline runs again and `plan` passes.
 
-**Alternative:** bring the change into the default branch first (scenario 1's
-steps), then update your branch from it (`git rebase main` or `git merge main`).
-That's useful when the n8n change should ship on its own, before your work.
+The developer's merge request now shows only the developer's changes, because
+the client's change is already on the default branch. That holds when someone
+looks at the merge request months later, too.
 
-### 3. Both sides changed the same thing (conflict)
+Git merges the two versions of the file as text. Changes to different nodes
+merge cleanly. If Git reports a conflict, both sides edited neighbouring lines:
+resolve it as usual, or see scenario 3.
+
+### 3. A merge request is open, and a *different* workflow was changed in n8n
+
+**What you see:** `plan` passes, with a note:
+`1 other workflow(s) were changed directly in n8n … This merge request doesn't
+change them, so it isn't blocked.`
+
+**Resolve:** nothing for this merge request. Merge it; its workflows deploy.
+Someone should still run `import` for the other workflow (scenario 1).
+
+### 4. Both sides changed the same thing (conflict)
 
 *Git and n8n changed the same parameter (or n8n deleted a node that Git
 changed).*
@@ -156,31 +195,32 @@ changed).*
 - node 'Set' > parameters.values.string[0].value: repo "dev" / n8n "client"
 ```
 
-`export_n8n.py --merge` merges everything else and, at each conflict, keeps the
-repo's value. It prints `merge: workflows/a.json (1 conflict(s))`.
+The import merges everything else and, at each conflict, keeps the repo's
+value. Its merge request lists the conflicts in the description.
 
 **Resolve:**
 1. Decide which value is right, with whoever made the change in n8n.
-2. If n8n's value should win, edit the file by hand. Otherwise leave it.
-3. Commit. The merge wrote `"_n8n_gitops": {"merged_n8n_version": "…"}` into
-   the file, which records that this n8n version was reviewed. The check then
-   passes, and the deploy puts the chosen value live.
+2. If n8n's value should win, edit the file in the import merge request.
+   Otherwise leave it.
+3. Merge. The import wrote `"_n8n_gitops": {"merged_n8n_version": "…"}` into
+   the file, which records that this n8n version was reviewed. The deploy then
+   puts the chosen value live.
 
 If someone edits the workflow in n8n again, that's a new version and the check
 runs again.
 
-### 4. The deploy and the n8n fix touch the same workflow in different places
+### 5. The deploy and the n8n fix touch the same workflow in different places
 
-*The merged commit changes node X of workflow A; the n8n fix changed node Y.*
+*A merged commit changes node X of workflow A; the n8n fix changed node Y.*
 
-**What you see:** the deploy stops. The report shows both lists ("Changed in
-n8n" and "This deploy also changes this workflow") and says
+**What you see:** A is skipped. The report shows both lists ("Changed in n8n"
+and "This deploy also changes this workflow") and says
 `The two sets of changes don't overlap, so they can be merged automatically.`
 
 **Resolve:** as in scenario 1. The import merge request contains the combined
 workflow.
 
-### 5. Someone turned a workflow off in n8n
+### 6. Someone turned a workflow off in n8n
 
 **What you see:** `workflow turned OFF (deactivated)` in the report. Turning a
 workflow off is often an emergency stop, so the deploy won't turn it back on
@@ -189,13 +229,13 @@ by itself. (This applies with the default `N8N_ACTIVATE=respect-file`.)
 **Resolve:**
 - To keep it off: run `import` (it sets `"active": false` in the file), merge.
 - To turn it back on: once the cause is fixed, deploy once with the override
-  (scenario 6).
+  (scenario 7).
 
 The same report can appear if an earlier deploy failed to activate the
 workflow, for example because of a missing credential. Fix the cause, then
 deploy with the override.
 
-### 6. The change in n8n should be thrown away
+### 7. The change in n8n should be thrown away
 
 *It was a test, or it's wrong.*
 
@@ -212,13 +252,26 @@ history, the overwritten version can be restored from there.
 Don't set `N8N_OVERWRITE_DRIFT` as a permanent CI/CD variable: it turns the
 protection off.
 
-### 7. A new workflow was created in n8n
+### 8. A change spans several workflows and one of them drifted
+
+*A merge changes a parent workflow and its sub-workflow together. The
+sub-workflow was changed in n8n.*
+
+**What you see:** by default the parent is deployed and the sub-workflow is
+skipped, so the change is live only in part until the import is merged.
+
+**Resolve:** import and merge as in scenario 1; the next deploy completes the
+change. If a half-applied change is not acceptable for your workflows, set
+`N8N_DRIFT_MODE=stop`: any drift then stops the whole deploy and nothing is
+written.
+
+### 9. A new workflow was created in n8n
 
 The deploy never touches workflows that aren't in the repo (the log lists them
 as "exist on the instance but not in the repo"), so nothing is at risk.
 To manage it in Git, run `import`. It adds the new file.
 
-### 8. A workflow with the same name was created in n8n before the repo file
+### 10. A workflow with the same name was created in n8n before the repo file
 
 *Someone built "Lead intake" in the UI; a developer also added
 `workflows/lead-intake.json`.*
@@ -230,49 +283,60 @@ committed to Git, so there is nothing to merge from.`
 - **The n8n one:** export it and replace the file:
   `python3 scripts/export_n8n.py --output-dir /tmp/n8n-export`, then copy the
   matching file over yours and commit.
-- **The repo one:** deploy with the override (scenario 6).
+- **The repo one:** deploy with the override (scenario 7).
 - **Both should exist:** rename one of them.
 
-### 9. A workflow was deleted or archived in n8n
+### 11. A workflow was deleted or archived in n8n
 
 The deploy sees no workflow to protect and creates it again from the file.
 If it should be gone, delete the file in a merge request. (Use `prune` to clean
 up the other way round: workflows in n8n that aren't in the repo.)
 
-### 10. The check can't read Git history
+### 12. The check can't read Git history, or can't write the tag
 
-**What you see:** `cannot read Git history to protect changes made directly in
-n8n: git is not installed …`, and nothing is deployed. Or a warning that the
-checkout is a shallow clone.
-
-**Resolve:** the jobs in `.gitlab-ci.yml` and `.github/workflows/n8n.yml`
+**`cannot read Git history to protect changes made directly in n8n`**: nothing
+is deployed. The jobs in `.gitlab-ci.yml` and `.github/workflows/n8n.yml`
 already install git and fetch full history (`GIT_DEPTH: "0"`, `fetch-depth: 0`).
 If you changed the image, or the runner can't install packages, use an image
 that has git. Running the scripts from a folder that is not a Git checkout at
 all skips the check with a warning.
 
+**`could not record the deployed commit as an n8n tag`**: the deploy worked.
+The API key lacks the tag scopes (see "Recommended settings"). Without the tag,
+the check compares n8n with the file's Git history instead. That still
+protects changes made in n8n, but it can report a conflict that isn't real
+when the same value was changed more than once.
+
 ## Reference
 
 | | |
 |---|---|
+| `N8N_DRIFT_MODE` | `skip` (default): skip workflows changed in n8n, deploy the rest. `stop`: deploy nothing when any workflow has drift. |
 | `N8N_OVERWRITE_DRIFT=true` | Deploy even if it overwrites changes made in n8n. One-off use only. |
-| `export_n8n.py --merge` | Merge changes made in n8n into the repo files, keeping the repo's changes. `--report FILE` also writes the Markdown report. |
-| `deploy_n8n.py --dry-run` | What `plan` runs. Exits 3 when the branch is missing a change made in n8n. |
+| `export_n8n.py --merge` | What `import` runs. Merges changes made in n8n into the repo files, keeping the repo's changes. `--report FILE` also writes the Markdown report. |
+| `deploy_n8n.py --dry-run --changed-since REF` | What `plan` runs. Prints what the branch changes compared with `REF`. Exits 3 when a workflow the branch changes was changed in n8n. |
+| `deploy_n8n.py --only FILE …` | Plan or deploy only these workflow files. |
 | `deploy_n8n.py --check-drift` | What the drift check runs. Exits 2 when n8n and the repo differ, and explains changes made in n8n. |
+| `gitops:<commit>` tag in n8n | Written by the deploy: the commit each workflow was deployed from. Leave it alone. It is never written to repo files. |
 | `_n8n_gitops.merged_n8n_version` | Written by `--merge`: the n8n version this file was merged with. |
 
 **How the check decides.** For each workflow the deploy would change, it reads
-up to 100 earlier versions of its file from Git. If n8n runs one of them,
-nothing is lost by deploying. If not, the closest version is taken as the one
-n8n was edited from. The n8n changes are merged into the file from that
-version. If the merge would change the file, the repo is missing something and
-the deploy stops. When two versions are equally close, the older one is
-chosen. If that guess is wrong, the worst outcome is an extra conflict for a
-person to settle, never a silent loss.
+the `gitops:<commit>` tag and takes that commit's version of the file as the
+version that was deployed. If n8n still runs it, nothing is lost by deploying.
+If not, the changes made in n8n are merged into the file from that version. If
+the merge would change the file, the repo is missing something and the workflow
+is skipped.
+
+Without a tag (first deploy after upgrading, tag removed, or no tag scopes),
+the check reads up to 100 earlier versions of the file from Git instead. If n8n
+runs one of them, it deploys. If not, the closest version is taken as the
+starting point; when two are equally close, the older one. A wrong guess there
+can cause an extra conflict for a person to settle, never a silent loss.
 
 **Limits.**
 - Only workflow content and on/off state are protected. Tags and settings that
   the repo file doesn't set are not compared.
+- A tag starting with `gitops:` is reserved for the deploy.
 - With a credential map, a credential reference added in n8n is copied into
   the file as-is (the report says so). Check that it refers to the repo-side
   credential.

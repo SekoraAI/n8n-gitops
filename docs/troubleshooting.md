@@ -57,17 +57,23 @@ Compare the file with a fresh export (`export_n8n.py --output-dir /tmp/x`). If
 your n8n version rewrites some node field on save, re-import so the repo holds
 the stored form. Please open an issue with the field name.
 
-**`Deploy stopped: … workflow(s) were changed directly in n8n`** (exit code 3)
-The deploy protected a change made in the n8n UI. Nothing was deployed. Follow
-"What to do next" in the log, or see [DEPLOYMENT.md](../DEPLOYMENT.md#drift-scenarios).
+**`… workflow(s) not deployed: they were changed directly in n8n`** (exit code 3)
+The deploy protected a change made in the n8n UI. Those workflows were skipped;
+the others were deployed. Follow "What to do next" in the log, or see
+[DEPLOYMENT.md](../DEPLOYMENT.md#drift-scenarios). With `N8N_DRIFT_MODE=stop`
+the message is `Deploy stopped: …` and nothing is deployed.
 
-**`This merge request is missing … change(s) made directly in n8n`** in `plan`
-Run `python3 scripts/export_n8n.py --merge` on your branch, commit and push.
-See [DEPLOYMENT.md](../DEPLOYMENT.md#2-fix-in-n8n-while-a-merge-request-is-open).
+**`This merge request changes … workflow(s) that were also changed directly in n8n`** in `plan`
+Run `import`, merge its merge request, then update your branch from the default
+branch. See [DEPLOYMENT.md](../DEPLOYMENT.md#2-fix-in-n8n-while-a-merge-request-for-the-same-workflow-is-open).
+
+**`could not record the deployed commit as an n8n tag`**
+The deploy worked. The API key lacks the tag scopes: add `tag:list`,
+`tag:create`, `tag:delete` and `workflowTags:update`.
 
 **`cannot read Git history to protect changes made directly in n8n`**
 The job image has no git, or the checkout is shallow. See
-[DEPLOYMENT.md](../DEPLOYMENT.md#10-the-check-cant-read-git-history).
+[DEPLOYMENT.md](../DEPLOYMENT.md#12-the-check-cant-read-git-history-or-cant-write-the-tag).
 
 **A workflow edited in the UI was overwritten**
 Only possible with `N8N_OVERWRITE_DRIFT=true`, or from a folder that is not a

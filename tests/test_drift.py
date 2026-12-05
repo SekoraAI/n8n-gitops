@@ -92,24 +92,29 @@ class DriftScenarioTests(unittest.TestCase):
 
     # -- scenarios -----------------------------------------------------------
 
-    def test_hotfix_in_n8n_then_unrelated_merge_stops_the_deploy(self):
-        """Scenario 1: someone fixes A in n8n; a change to B is merged; the deploy must not overwrite A."""
+    def test_hotfix_in_n8n_then_unrelated_merge_skips_only_that_workflow(self):
+        """Scenario 1: someone fixes A in n8n; a change to B is merged. A is protected, B is deployed."""
         self.edit_in_n8n("A", lambda wf: node(wf, "Set")["parameters"]["values"]["string"][0].update(value="hotfix"))
         self.edit_file("b.json", lambda wf: node(wf, "Set")["parameters"].update(note="unrelated"))
         self.commit("Unrelated change to B")
 
         code, out = self.deploy()
         self.assertEqual(code, deploy_n8n.EXIT_PROTECTED, out)
-        self.assertEqual(self.fake.writes(), [], "nothing may be written when the deploy stops")
+        a_id = self.live("A")["id"]
+        self.assertFalse([c for c in self.fake.writes() if a_id in c[1]], "A must not be touched in any way")
+        self.assertEqual(node(self.live("A"), "Set")["parameters"]["values"]["string"][0]["value"], "hotfix")
+        self.assertEqual(node(self.live("B"), "Set")["parameters"]["note"], "unrelated", "B is deployed")
         # Clear enough for someone who wasn't there:
-        self.assertIn("Deploy stopped: 1 workflow(s) were changed directly in n8n", out)
+        self.assertIn("1 workflow(s) not deployed: they were changed directly in n8n", out)
+        self.assertIn("Every other workflow is deployed as usual", out)
         self.assertIn("'A'", out)
         self.assertIn("last saved in n8n 2026-12-04 21:13 UTC", out)
-        self.assertIn("Changed in n8n, compared with the version from commit", out)
+        self.assertIn("Changed in n8n since it was deployed from commit", out)
         self.assertIn('parameters.values.string[0].value: "hello" → "hotfix"', out)
         self.assertIn("What to do next", out)
         self.assertIn("`import`", out)
         self.assertIn("N8N_OVERWRITE_DRIFT=true", out)
+        self.assertIn("SKIPPED: changed directly in n8n", out)
         self.assertNotIn("'B' (", out, "B was not changed in n8n and must not be reported")
 
         # Bring the fix back into Git with the import job's merge, then deploy.
@@ -118,13 +123,44 @@ class DriftScenarioTests(unittest.TestCase):
         self.assertIn("merge: ", out)
         a = self.read("a.json")
         self.assertEqual(node(a, "Set")["parameters"]["values"]["string"][0]["value"], "hotfix")
-        self.assertEqual(node(self.read("b.json"), "Set")["parameters"]["note"], "unrelated",
-                         "the merge must not undo B's change, which n8n doesn't have yet")
+        self.assertEqual(node(self.read("b.json"), "Set")["parameters"]["note"], "unrelated")
         self.commit("Bring in the hotfix from n8n")
 
         self.deploy_ok()
         self.assertEqual(node(self.live("A"), "Set")["parameters"]["values"]["string"][0]["value"], "hotfix")
-        self.assertEqual(node(self.live("B"), "Set")["parameters"]["note"], "unrelated")
+
+    def test_stop_mode_deploys_nothing(self):
+        self.edit_in_n8n("A", lambda wf: node(wf, "Set")["parameters"]["values"]["string"][0].update(value="hotfix"))
+        self.edit_file("b.json", lambda wf: node(wf, "Set")["parameters"].update(note="unrelated"))
+        self.commit("Unrelated change to B")
+        code, out = self.deploy(N8N_DRIFT_MODE="stop")
+        self.assertEqual(code, deploy_n8n.EXIT_PROTECTED, out)
+        self.assertEqual(self.fake.writes(), [], "nothing may be written in stop mode")
+        self.assertIn("Deploy stopped: 1 workflow(s) were changed directly in n8n", out)
+        self.assertIn("nothing was deployed", out)
+
+    def test_value_changed_in_n8n_twice_is_not_a_conflict(self):
+        """Found against real n8n: the same value is changed in n8n, imported, then changed in n8n again."""
+        set_value = lambda v: (lambda wf: node(wf, "Set")["parameters"]["values"]["string"][0].update(value=v))  # noqa: E731
+        self.edit_in_n8n("A", set_value("hotfix"))
+        self.sync()
+        self.commit("Bring in hotfix")
+        self.deploy_ok()
+        self.edit_file("a.json", lambda wf: node(wf, "Start")["parameters"].update(rule={"interval": [{"field": "hours"}]}))
+        self.commit("Run hourly (developer)")
+        self.edit_in_n8n("A", set_value("client fix"))
+
+        code, out = self.deploy()
+        self.assertEqual(code, deploy_n8n.EXIT_PROTECTED, out)
+        self.assertNotIn("Both sides changed the same thing", out)
+        self.assertIn('"hotfix" → "client fix"', out)
+        code, out = self.sync()
+        self.assertNotIn("conflict", out)
+        a = self.read("a.json")
+        self.assertEqual(node(a, "Set")["parameters"]["values"]["string"][0]["value"], "client fix")
+        self.assertEqual(node(a, "Start")["parameters"]["rule"], {"interval": [{"field": "hours"}]})
+        self.commit("Bring in client fix")
+        self.deploy_ok()
 
     def test_same_workflow_changed_in_git_and_in_n8n(self):
         """Scenario 2: the merged commit and the n8n hotfix both touch A, in different places."""
@@ -147,32 +183,60 @@ class DriftScenarioTests(unittest.TestCase):
         self.assertEqual(node(live, "Set")["parameters"]["values"]["string"][0]["value"], "hotfix")
         self.assertEqual(node(live, "Start")["parameters"]["rule"], {"interval": [{"field": "hours"}]})
 
-    def test_feature_branch_mr_check_and_sync(self):
-        """Scenario 3 (merge request): a developer's branch is missing a change made in n8n meanwhile."""
+    def test_merge_request_changes_a_workflow_that_was_changed_in_n8n(self):
+        """Scenario 2: the client's change goes to main in its own MR; the developer's MR keeps only their change."""
         self.git("checkout", "-q", "-b", "feature")
         self.edit_file("a.json", lambda wf: add_wait(wf))
         self.commit("Add a Wait node")
         self.edit_in_n8n("A", lambda wf: node(wf, "Set")["parameters"]["values"]["string"][0].update(value="client fix"))
 
-        code, out = self.deploy("--dry-run")
+        code, out = self.deploy("--dry-run", "--changed-since", "main")
         self.assertEqual(code, deploy_n8n.EXIT_PROTECTED, out)
-        self.assertIn("This merge request is missing 1 change(s) made directly in n8n", out)
-        self.assertIn("python3 scripts/export_n8n.py --merge", out)
+        self.assertIn("What this merge request changes: 1 workflow(s)", out)
+        self.assertIn("+ node 'Wait' added", out)
+        self.assertIn("This merge request changes 1 workflow(s) that were also changed directly in n8n", out)
+        self.assertIn("Update this branch from the default branch", out)
         self.assertEqual(self.fake.writes(), [])
 
+        # The import job, on main: its own commit with only the client's change.
+        self.git("checkout", "-q", "main")
         code, out = self.sync()
         self.assertEqual(code, 0, out)
-        a = self.read("a.json")
-        self.assertIn("Wait", [n["name"] for n in a["nodes"]], "the developer's change is kept")
-        self.assertEqual(node(a, "Set")["parameters"]["values"]["string"][0]["value"], "client fix")
-        self.commit("Bring in the client's fix")
+        self.assertNotIn("Wait", [n["name"] for n in self.read("a.json")["nodes"]])
+        self.commit("Import: client's fix from n8n")
 
-        code, out = self.deploy("--dry-run")
+        # The developer updates the branch. The MR now shows only the developer's change.
+        self.git("checkout", "-q", "feature")
+        self.git("merge", "-q", "--no-edit", "main")
+        code, out = self.deploy("--dry-run", "--changed-since", "main")
         self.assertEqual(code, 0, out)
+        summary = out[out.index("What this merge request changes"):]
+        self.assertIn("+ node 'Wait' added", summary)
+        self.assertNotIn("client fix", summary, "the client's change is not part of this merge request")
+
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--ff-only", "feature")
         self.deploy_ok()
         live = self.live("A")
         self.assertIn("Wait", [n["name"] for n in live["nodes"]])
         self.assertEqual(node(live, "Set")["parameters"]["values"]["string"][0]["value"], "client fix")
+
+    def test_merge_request_is_not_blocked_by_drift_in_other_workflows(self):
+        self.git("checkout", "-q", "-b", "feature")
+        self.edit_file("b.json", lambda wf: node(wf, "Set")["parameters"].update(note="mine"))
+        self.commit("Change B")
+        self.edit_in_n8n("A", lambda wf: node(wf, "Set")["parameters"].update(note="client"))
+        code, out = self.deploy("--dry-run", "--changed-since", "main")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Note: 1 other workflow(s) were changed directly in n8n", out)
+        self.assertIn("isn't blocked", out)
+        self.assertNotIn("What to do next", out)
+
+    def test_plain_dry_run_reports_all_drift(self):
+        self.edit_in_n8n("A", lambda wf: node(wf, "Set")["parameters"].update(note="client"))
+        code, out = self.deploy("--dry-run")
+        self.assertEqual(code, deploy_n8n.EXIT_PROTECTED, out)
+        self.assertIn("Drift: 1 workflow(s) were changed directly in n8n", out)
 
     def test_conflict_keeps_repo_value_and_is_settled_by_committing(self):
         """Scenario 4: both sides changed the same value. A person decides; committing records it."""
@@ -265,6 +329,72 @@ class DriftScenarioTests(unittest.TestCase):
         self.assertEqual(node(a, "Set")["credentials"]["slackApi"], {"id": "dev1", "name": "Slack dev"})
         self.commit("Bring in hotfix")
         self.deploy_ok()
+
+    # -- the deployed-commit tag ----------------------------------------------
+
+    def deploy_tags(self, name):
+        return [t["name"] for t in self.live(name).get("tags", []) if t["name"].startswith("gitops:")]
+
+    def head(self):
+        return subprocess.run([GIT, "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True).stdout.strip()
+
+    def test_deploy_records_the_commit_as_a_tag(self):
+        first = "gitops:" + self.head()[:10]
+        self.assertEqual(self.deploy_tags("A"), [first])
+        self.assertEqual(self.deploy_tags("B"), [first])
+        self.deploy_ok()
+        self.assertEqual(self.fake.writes(), [], "a deploy with nothing to do must make no writes, tags included")
+
+        self.edit_file("b.json", lambda wf: node(wf, "Set")["parameters"].update(note="v2"))
+        self.commit("B v2")
+        self.deploy_ok()
+        self.assertEqual(self.deploy_tags("B"), ["gitops:" + self.head()[:10]])
+        self.assertEqual(self.deploy_tags("A"), [first], "A's file did not change, so its tag stays")
+        self.assertIn(first, self.fake.tags.values())
+
+        self.edit_file("a.json", lambda wf: node(wf, "Set")["parameters"].update(note="v2"))
+        self.commit("A v2")
+        self.deploy_ok()
+        self.assertNotIn(first, self.fake.tags.values(), "a tag no workflow carries is removed")
+
+    def test_deploy_tag_keeps_other_tags_and_stays_out_of_the_repo(self):
+        wf = self.live("A")
+        self.fake.tags["t-prod"] = "prod"
+        wf["tags"].append({"id": "t-prod", "name": "prod"})
+        self.edit_file("a.json", lambda wf: node(wf, "Set")["parameters"].update(note="v2"))
+        self.commit("A v2")
+        self.deploy_ok()
+        self.assertEqual(sorted(t["name"] for t in self.live("A")["tags"]), sorted(["prod", "gitops:" + self.head()[:10]]))
+        code, out = run(export_n8n, [], self.env)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.read("a.json")["tags"], ["prod"])
+
+    def test_without_tag_permission_the_deploy_still_works(self):
+        self.fake.tags_allowed = False
+        self.edit_file("a.json", lambda wf: node(wf, "Set")["parameters"].update(note="v2"))
+        self.commit("A v2")
+        out = self.deploy_ok()
+        self.assertIn("could not record the deployed commit as an n8n tag", out)
+        self.assertEqual(node(self.live("A"), "Set")["parameters"]["note"], "v2")
+
+    def test_uncommitted_changes_are_not_recorded(self):
+        before = self.deploy_tags("A")
+        self.edit_file("a.json", lambda wf: node(wf, "Set")["parameters"].update(note="not committed"))
+        self.deploy_ok()
+        self.assertEqual(self.deploy_tags("A"), before)
+
+    def test_only_limits_the_deploy_to_the_given_files(self):
+        self.edit_file("a.json", lambda wf: node(wf, "Set")["parameters"].update(note="a2"))
+        self.edit_file("b.json", lambda wf: node(wf, "Set")["parameters"].update(note="b2"))
+        self.commit("A and B")
+        tag_a = self.deploy_tags("A")
+        out = self.deploy_ok("--only", str(self.dir / "b.json"))
+        self.assertEqual(node(self.live("B"), "Set")["parameters"]["note"], "b2")
+        self.assertNotIn("note", node(self.live("A"), "Set")["parameters"])
+        self.assertEqual(self.deploy_tags("A"), tag_a)
+        self.assertIn(tag_a[0], self.fake.tags.values(), "A's tag must survive a deploy limited to B")
+        code, out = self.deploy("--only", str(self.dir / "nope.json"))
+        self.assertEqual(code, 1)
 
     def test_drift_check_reports_manual_edits(self):
         self.edit_in_n8n("A", lambda wf: node(wf, "Set")["parameters"].update(note="hotfix"))

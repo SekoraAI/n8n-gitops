@@ -60,6 +60,7 @@ env:
   N8N_INSECURE_TLS: ${{ vars.N8N_INSECURE_TLS }}
   N8N_HTTP_TIMEOUT: ${{ vars.N8N_HTTP_TIMEOUT }}
   N8N_DRY_RUN: ${{ vars.N8N_DRY_RUN }}
+  N8N_DRIFT_MODE: ${{ vars.N8N_DRIFT_MODE }}
 
 jobs:
   validate:
@@ -85,9 +86,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      # Fails (exit 3) when a workflow was changed directly in n8n and this branch
-      # doesn't have that change yet. See DEPLOYMENT.md.
-      - run: python3 scripts/deploy_n8n.py --dry-run --target plan --skip-if-unconfigured
+      # Prints what this pull request changes, in plain terms (also in the run
+      # summary). Fails (exit 3) when a workflow it changes was also changed
+      # directly in n8n; drift in other workflows is only a note. See DEPLOYMENT.md.
+      - env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/deploy_n8n.py --dry-run --target plan --skip-if-unconfigured --changed-since "$BASE_SHA"
 
   # Did this push touch anything a deploy depends on? (GitLab: `changes:`.)
   changes:
@@ -135,9 +139,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      # Stops (exit 3) without changing anything when a workflow was changed
-      # directly in n8n and the repo doesn't have that change yet. The run summary
-      # says what changed and what to do. See DEPLOYMENT.md.
+      # A workflow that was changed directly in n8n is skipped, the others are
+      # deployed, and the job fails (exit 3). The run summary says what changed and
+      # what to do. N8N_DRIFT_MODE=stop deploys nothing instead. See DEPLOYMENT.md.
       - run: python3 scripts/deploy_n8n.py
 
   import:

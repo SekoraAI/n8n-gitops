@@ -170,6 +170,15 @@ class DescribeTests(unittest.TestCase):
         self.assertNotIn("x1x1x1", text)
         self.assertIn("(value hidden)", text)
 
+    def test_numbers_and_booleans_are_not_quoted(self):
+        before = make_workflow("A")
+        after = copy.deepcopy(before)
+        after["nodes"][1]["parameters"]["retries"] = 2
+        after["nodes"][1]["parameters"]["keep"] = True
+        text = "\n".join(describe_changes(before, after))
+        self.assertIn("parameters.retries: (not set) → 2", text)
+        self.assertIn("parameters.keep: (not set) → true", text)
+
     def test_long_values_shortened(self):
         before = make_workflow("A")
         after = copy.deepcopy(before)

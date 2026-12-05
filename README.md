@@ -42,7 +42,8 @@ with an environment, repository variables and secrets.
    **Private**, and keep your default branch protected.
 2. **Create an n8n API key.** In n8n: *Settings → n8n API → Create an API key*.
    Use a dedicated n8n user for CI if you can. Newer versions ask for scopes:
-   grant `workflow:list/read/create/update/activate/deactivate`, and
+   grant `workflow:list/read/create/update/activate/deactivate`,
+   `tag:list/create/delete` and `workflowTags:update`, and
    `workflow:delete` only if you will prune.
 3. **Add CI/CD variables** in *Settings → CI/CD → Variables*:
 
@@ -76,11 +77,13 @@ GitHub: [docs/github-actions.md](docs/github-actions.md).
 ## The one rule
 
 **The repo is the source of truth**, and changes made directly in n8n are
-protected until they are in it. Before a deploy writes anything, it checks
-each workflow against its file's Git history. If someone changed a workflow
-in n8n and the repo doesn't have that change, the deploy **stops**, shows what
-changed, and says how to bring it into Git. `import` merges it in without
-undoing the repo's own changes. Merge requests get the same check in `plan`.
+protected until they are in it. Each deploy records the commit it deployed on
+the workflow (an n8n tag `gitops:<commit>`). If someone then changes a workflow
+in n8n, the next deploy **skips that workflow**, deploys the others, and
+reports what changed and how to bring it into Git. `import` puts the change in
+its own merge request, without undoing the repo's own changes. A developer's
+merge request shows only the developer's changes, and `plan` fails only when
+one of its workflows was also changed in n8n.
 
 [DEPLOYMENT.md](DEPLOYMENT.md) has the day-to-day steps and what to do in each
 drift scenario.
@@ -93,8 +96,8 @@ table uses GitLab terms; see [the differences on GitHub](docs/github-actions.md#
 | Job | When | What |
 |---|---|---|
 | `validate` | every pipeline | JSON and structure checks, secret scan, unit tests. No network. |
-| `plan` | merge requests | Dry run against n8n using `N8N_PLAN_API_KEY`. Fails if the branch is missing a change made directly in n8n. Skips cleanly without the key. |
-| `deploy` | default branch, when `workflows/`, `scripts/` or the CI file changed (only once `N8N_URL` is set) | Creates and updates workflows, then sets their activation. Stops first if that would overwrite a change made in n8n. |
+| `plan` | merge requests | Dry run against n8n using `N8N_PLAN_API_KEY`. Prints what the merge request changes. Fails if a workflow it changes was also changed directly in n8n. Skips cleanly without the key. |
+| `deploy` | default branch, when `workflows/`, `scripts/` or the CI file changed (only once `N8N_URL` is set) | Creates and updates workflows, then sets their activation. Skips (and reports) workflows that were changed directly in n8n. |
 | `import` | manual ▶ on default-branch pipelines, or a schedule with `N8N_JOB=import` | Merges what changed in n8n into the repo files, then opens an MR or saves an artifact. |
 | `prune` | manual, only if `N8N_PRUNE=true` | Archives or deletes instance workflows that are not in the repo. |
 | `drift-check` | manual ▶ on *Run pipeline*, or a schedule with `N8N_JOB=drift` (for example, nightly) | Fails if the instance differs from the repo. |
@@ -112,7 +115,7 @@ All scripts read the same variables and accept `--help`.
 | Script | Purpose |
 |---|---|
 | `scripts/export_n8n.py` | n8n → `workflows/` (`--merge`, `--dry-run`, `--prune-stale`, `--output-dir`) |
-| `scripts/deploy_n8n.py` | `workflows/` → n8n (`--dry-run`, `--check-drift`, `--prune --confirm-prune`, `--continue-on-error`) |
+| `scripts/deploy_n8n.py` | `workflows/` → n8n (`--dry-run`, `--only`, `--changed-since`, `--check-drift`, `--prune --confirm-prune`, `--continue-on-error`) |
 | `scripts/validate_workflows.py` | Offline validation and secret scan |
 | `scripts/open_import_mr.py` | Used by the `import` job to open a merge request (GitLab) or pull request (GitHub) |
 
@@ -131,7 +134,9 @@ All scripts read the same variables and accept `--help`.
 
 The full flow below was tested end to end against local Docker containers of
 **n8n 1.64.0** and **n8n 3.4.3**: create, update, idempotent re-run, export round
-trip, matching by id, activation, drift check, and prune.
+trip, matching by id, activation, drift check, and prune. The drift guard was
+tested on both with edits made through the editor's own API: skipping a changed
+workflow, the deploy tag, the merging import, conflicts, and the override.
 
 | Behavior | 1.64.0 | 3.4.3 |
 |---|---|---|
@@ -139,6 +144,9 @@ trip, matching by id, activation, drift check, and prune.
 | Rejects unknown `settings` keys (handled by an automatic retry) | yes | yes |
 | Archive endpoint in the public API (`N8N_PRUNE_MODE=archive`) | **no**: use `delete` | yes |
 | Version shown in logs | yes | no (not exposed without login) |
+| Saving in the editor without changes leaves nodes as they are (no false drift) | yes | yes |
+| Tag changes keep the workflow version; tags survive an editor save (deploy tag) | yes | yes |
+| API key scopes (the deploy tag needs the tag scopes) | no scopes | yes |
 
 Other versions probably work. If yours doesn't, please open an issue with the
 error body, which the scripts print verbatim.

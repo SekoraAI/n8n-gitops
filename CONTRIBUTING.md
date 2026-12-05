@@ -42,7 +42,7 @@ docker run -d --rm --name n8n-smoke -p 127.0.0.1:5678:5678 \
 curl -s -c jar -X POST http://127.0.0.1:5678/rest/owner/setup -H 'Content-Type: application/json' \
   -d '{"email":"owner@example.com","firstName":"Smoke","lastName":"Test","password":"SmokeTest123!"}'
 curl -s -b jar -X POST http://127.0.0.1:5678/rest/api-keys -H 'Content-Type: application/json' \
-  -d '{"label":"ci","expiresAt":null,"scopes":["workflow:create","workflow:read","workflow:update","workflow:delete","workflow:list","workflow:activate","workflow:deactivate"]}'
+  -d '{"label":"ci","expiresAt":null,"scopes":["workflow:create","workflow:read","workflow:update","workflow:delete","workflow:list","workflow:activate","workflow:deactivate","tag:list","tag:create","tag:delete","workflowTags:update"]}'
 #    Older versions: omit "scopes". Newer versions return the key in "rawApiKey".
 
 export N8N_URL=http://127.0.0.1:5678 N8N_API_KEY=<key>

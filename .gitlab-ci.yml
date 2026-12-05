@@ -78,10 +78,11 @@ plan:
   # Uses N8N_PLAN_API_KEY (masked, NOT protected) so merge request pipelines can
   # read it. Anyone who can push a branch can read this key: give it to a
   # dedicated low-privilege n8n user. Without it the job prints "Skipped" and passes.
-  # Fails (exit 3) when someone changed a workflow directly in n8n and this branch
-  # doesn't have that change yet; the log says how to bring it in. See DEPLOYMENT.md.
+  # Prints what this merge request changes, in plain terms. Fails (exit 3) when
+  # a workflow it changes was also changed directly in n8n; drift in other
+  # workflows is only a note. See DEPLOYMENT.md.
   script:
-    - python3 scripts/deploy_n8n.py --dry-run --target plan --skip-if-unconfigured
+    - python3 scripts/deploy_n8n.py --dry-run --target plan --skip-if-unconfigured --changed-since "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
 
 deploy:
   extends: .n8n-protected
@@ -97,10 +98,11 @@ deploy:
         - scripts/**/*
         - .gitlab-ci.yml
     - if: $CI_PIPELINE_SOURCE =~ /^(web|schedule|api)$/ && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $N8N_JOB == "deploy"
-  # Stops (exit 3) without changing anything when a workflow was changed directly
-  # in n8n and the repo doesn't have that change yet. The log says what changed and
-  # what to do. To overwrite the n8n change on purpose, run a pipeline with the
-  # variables N8N_JOB=deploy and N8N_OVERWRITE_DRIFT=true. See DEPLOYMENT.md.
+  # A workflow that was changed directly in n8n is skipped, the others are
+  # deployed, and the job fails (exit 3) with a report of what changed and what to
+  # do. N8N_DRIFT_MODE=stop deploys nothing instead. To overwrite the n8n change on
+  # purpose, run a pipeline with the variables N8N_JOB=deploy and
+  # N8N_OVERWRITE_DRIFT=true. See DEPLOYMENT.md.
   script:
     - python3 scripts/deploy_n8n.py
 

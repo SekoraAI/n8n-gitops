@@ -13,7 +13,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Set
 
 # Enough to cover any realistic gap between two deploys, small enough to stay fast.
 MAX_VERSIONS = 100
@@ -67,10 +67,74 @@ class GitHistory:
             raise GitUnavailable(proc.stderr.strip() or f"git {' '.join(args)} failed")
         return proc.stdout
 
+    def _rel(self, path: Path) -> str:
+        return path.resolve().relative_to(self.root).as_posix()
+
+    def head(self) -> Optional[str]:
+        try:
+            return self._git("rev-parse", "--verify", "HEAD").strip() or None
+        except GitUnavailable:
+            return None
+
+    def resolve(self, ref: str) -> Optional[str]:
+        """Full commit id for a ref or abbreviated id, or None if unknown here."""
+        try:
+            return self._git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").strip() or None
+        except GitUnavailable:
+            return None
+
+    def _json_at(self, commit: str, rel: str) -> Optional[Dict[str, Any]]:
+        try:
+            data = json.loads(self._git("show", f"{commit}:{rel}"))
+        except (GitUnavailable, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def file_at(self, ref: str, path: Path) -> Optional[Dict[str, Any]]:
+        """The file's content at ``ref`` (same path), or None."""
+        return self._json_at(ref, self._rel(path))
+
+    def version_at(self, path: Path, ref: str) -> Optional[FileVersion]:
+        """The file as it was in commit ``ref``, following renames. None when the
+        commit is unknown in this checkout or the file did not exist then."""
+        commit = self.resolve(ref)
+        if not commit:
+            return None
+        data = self._json_at(commit, self._rel(path))
+        if data is None:  # renamed since: find the newest version that commit contains
+            for version in self.versions(path):
+                try:
+                    self._git("merge-base", "--is-ancestor", version.commit, commit)
+                except GitUnavailable:
+                    continue
+                data = version.data
+                break
+        if data is None:
+            return None
+        try:
+            date, author, subject = (self._git("log", "-1", "--format=%cI%x1f%an%x1f%s", commit).strip().split("\x1f") + ["", ""])[:3]
+        except GitUnavailable:
+            date = author = subject = ""
+        return FileVersion(commit, date, author, subject, data)
+
+    def merge_base(self, ref: str) -> Optional[str]:
+        try:
+            return self._git("merge-base", ref, "HEAD").strip() or None
+        except GitUnavailable:
+            return None
+
+    def changed_files(self, base: str) -> Set[Path]:
+        """Files that differ between ``base`` and the working tree."""
+        try:
+            out = self._git("diff", "--name-only", "-z", base, "--")
+        except GitUnavailable:
+            return set()
+        return {(self.root / name).resolve() for name in out.split("\0") if name}
+
     def versions(self, path: Path, limit: int = MAX_VERSIONS) -> List[FileVersion]:
         """Committed versions of ``path``, newest first, following renames.
         Versions that are not valid JSON objects are skipped."""
-        rel = path.resolve().relative_to(self.root).as_posix()
+        rel = self._rel(path)
         try:
             out = self._git(
                 "log", "--follow", f"-n{limit}", "--format=%x1e%H%x1f%cI%x1f%an%x1f%s", "--name-only", "--", rel

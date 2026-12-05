@@ -20,9 +20,12 @@ IGNORED_NODE_KEYS = {"id", "webhookId"}
 
 
 def _short(value: Any) -> str:
-    text = value if isinstance(value, str) else json.dumps(value, sort_keys=True, ensure_ascii=False)
-    text = text.replace("\n", "⏎")
-    return json.dumps(text[:MAX_VALUE] + "…", ensure_ascii=False) if len(text) > MAX_VALUE else json.dumps(text, ensure_ascii=False)
+    """Strings are shown quoted; numbers, booleans, lists and objects as JSON."""
+    if not isinstance(value, str):
+        text = json.dumps(value, sort_keys=True, ensure_ascii=False)
+        return text[:MAX_VALUE] + "…" if len(text) > MAX_VALUE else text
+    text = value.replace("\n", "⏎")
+    return json.dumps(text[:MAX_VALUE] + "…" if len(text) > MAX_VALUE else text, ensure_ascii=False)
 
 
 def _hidden(key: str, value: Any) -> bool:
