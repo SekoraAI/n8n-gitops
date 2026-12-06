@@ -97,7 +97,7 @@ table uses GitLab terms; see [the differences on GitHub](docs/github-actions.md#
 |---|---|---|
 | `validate` | every pipeline | JSON and structure checks, secret scan, unit tests. No network. |
 | `plan` | merge requests | Dry run against n8n using `N8N_PLAN_API_KEY`, with one job for each workflow the merge request changes. Prints what the merge request changes. A workflow's job fails if that workflow was also changed directly in n8n. Skips cleanly without the key. |
-| `deploy` | default branch, when `workflows/`, `scripts/` or the CI file changed (only once `N8N_URL` is set) | Creates and updates workflows, then sets their activation, with one job for each workflow that needs deploying. A workflow that was changed directly in n8n is not overwritten: its job fails with a report, and the others are still deployed. |
+| `deploy` | default branch, when `workflows/`, `scripts/` or the CI file changed (only once `N8N_URL` is set) | Creates and updates workflows, then sets their activation, with one job for each workflow that needs deploying. A workflow that was changed directly in n8n is not overwritten, and one that was archived or deleted there is not created again: its job fails with a report, and the others are still deployed. |
 | `import` | manual ▶ on default-branch pipelines, or a schedule with `N8N_JOB=import` | Merges what changed in n8n into the repo files, then opens an MR or saves an artifact. |
 | `prune` | manual, only if `N8N_PRUNE=true` | Archives or deletes instance workflows that are not in the repo. |
 | `drift-check` | manual ▶ on *Run pipeline*, or a schedule with `N8N_JOB=drift` (for example, nightly) | Fails if the instance differs from the repo. |
@@ -141,6 +141,8 @@ The full flow below was tested end to end against local Docker containers of
 trip, matching by id, activation, drift check, and prune. The drift guard was
 tested on both with edits made through the editor's own API: skipping a changed
 workflow, the deploy tag, the merging import, conflicts, and the override.
+Leaving archived, deleted and renamed workflows alone was tested on 1.64.0
+(which has no archiving) and 3.4.4.
 
 | Behavior | 1.64.0 | 3.4.3 |
 |---|---|---|

@@ -25,6 +25,7 @@ from n8n_client import (
     apply_credential_map,
     content_differences,
     deployed_commit,
+    is_archived,
     to_repo_format,
     workflow_meta,
 )
@@ -59,6 +60,57 @@ class ManualEdit:
     @property
     def repo_also_changed(self) -> bool:
         return bool(self.repo_changes)
+
+
+@dataclass
+class Removed:
+    """A workflow that has a file in Git but was archived or deleted in n8n."""
+
+    name: str
+    path: Path
+    how: str  # archived | deleted
+    workflow_id: str
+    matched_by: str  # id | name: how the file was linked to the n8n workflow
+    updated_at: str = ""
+
+
+class RemovalIndex:
+    """Tells whether a file's workflow was archived or deleted in n8n.
+
+    Archived is certain: n8n still lists the workflow. Deleted leaves no trace
+    in n8n, so it is only reported for a file that carries the id of the n8n
+    workflow it was imported from (``_n8n_gitops.id``), and only when the ids of
+    other files do exist on this instance. That second condition keeps a repo
+    whose ids come from another instance (staging to production, a fresh
+    instance) from looking like one where everything was deleted."""
+
+    def __init__(self, files: List[Mapping[str, Any]], instance: List[Mapping[str, Any]], match_by: str = "name"):
+        self.match_by = match_by
+        self.all_ids = {str(wf.get("id")) for wf in instance}
+        self.live_names = {wf.get("name") for wf in instance if not is_archived(wf)}
+        self.archived_by_id: Dict[str, Mapping[str, Any]] = {}
+        self.archived_by_name: Dict[str, Mapping[str, Any]] = {}
+        for wf in sorted((w for w in instance if is_archived(w)), key=lambda w: str(w.get("updatedAt") or "")):
+            self.archived_by_id[str(wf.get("id"))] = wf
+            self.archived_by_name[str(wf.get("name"))] = wf  # the most recently changed one wins
+        file_ids = [str(workflow_meta(wf).get("id")) for wf in files if workflow_meta(wf).get("id") is not None]
+        self.ids_are_from_here = any(i in self.all_ids for i in file_ids)
+
+    def check(self, path: Path, wf: Mapping[str, Any]) -> Optional[Removed]:
+        """Call only for a file that matches no workflow that is still in use."""
+        name = str(wf.get("name"))
+        meta_id = workflow_meta(wf).get("id")
+        file_id = str(meta_id) if meta_id is not None else None
+        archived, by = None, "id"
+        if file_id in self.archived_by_id:
+            archived = self.archived_by_id[file_id]
+        elif self.match_by == "name" and name in self.archived_by_name and name not in self.live_names:
+            archived, by = self.archived_by_name[name], "name"
+        if archived is not None:
+            return Removed(name, path, "archived", str(archived.get("id")), by, str(archived.get("updatedAt") or ""))
+        if file_id is not None and file_id not in self.all_ids and self.ids_are_from_here:
+            return Removed(name, path, "deleted", file_id, "id")
+        return None
 
 
 def _map(wf: Mapping[str, Any], cmap: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -250,8 +302,7 @@ def render_report(edits: List[ManualEdit], context: str, overridden: bool = Fals
             "3. Merge it. The deploy runs again and now keeps both the n8n changes and the repo's changes.",
             "",
             f"Should the n8n changes be thrown away instead? Run the deploy once with {OVERRIDE_VAR}=true",
-            "(GitLab: *Run pipeline* with variables N8N_JOB=deploy and "
-            f"{OVERRIDE_VAR}=true; GitHub: *Run workflow*, job `deploy`, tick *overwrite changes made directly in n8n*).",
+            OVERRIDE_HOWTO + ".",
         ]
     elif context == "plan":
         lines += [
@@ -276,15 +327,121 @@ def render_report(edits: List[ManualEdit], context: str, overridden: bool = Fals
     return "\n".join(lines)
 
 
-def render_unrelated(edits: List[ManualEdit]) -> str:
-    """Short note for a merge request: drift in workflows it doesn't touch."""
-    names = ", ".join(repr(e.name) for e in edits)
-    return "\n".join([
-        f"## Note: {len(edits)} other workflow(s) were changed directly in n8n",
+OVERRIDE_HOWTO = (
+    "(GitLab: *Run pipeline* with variables N8N_JOB=deploy and "
+    f"{OVERRIDE_VAR}=true; GitHub: *Run workflow*, job `deploy`, tick *overwrite changes made directly in n8n*)"
+)
+
+
+def describe_removed(item: Removed) -> List[str]:
+    lines = [f"### {item.name!r} ({item.path})", ""]
+    if item.how == "archived":
+        when = f", last changed {item.updated_at.replace('T', ' ')[:16]} UTC" if item.updated_at else ""
+        lines.append(f"Archived in n8n (n8n id {item.workflow_id}{when}).")
+        if item.matched_by == "name":
+            lines.append("Found by its name: n8n has an archived workflow with this name and no other one.")
+    else:
+        lines += [
+            f"Deleted in n8n. The file says it is n8n workflow {item.workflow_id} (`_n8n_gitops.id`), and n8n has",
+            "no workflow with that id any more.",
+        ]
+    return lines + [""]
+
+
+def render_removed(items: List[Removed], context: str, overridden: bool = False, stop_all: bool = False) -> str:
+    """Markdown report for workflows that were archived or deleted in n8n while
+    their file is still in Git. ``context``: deploy, plan or check."""
+    n = len(items)
+    if context == "deploy" and stop_all:
+        head = f"## Deploy stopped: {n} workflow(s) were archived or deleted in n8n"
+        intro = "Deploying would bring them back, so **nothing was deployed**."
+    elif context == "deploy":
+        head = f"## {n} workflow(s) not deployed: they were archived or deleted in n8n"
+        intro = (
+            "Their files are still in Git. Deploying would bring them back, so these workflows were **skipped**.\n"
+            "Every other workflow is deployed as usual. This job ends as failed so the skipped ones get noticed."
+        )
+    elif context == "plan":
+        head = f"## This merge request changes {n} workflow(s) that were archived or deleted in n8n"
+        intro = "The deploy won't bring back a workflow someone removed in n8n, so it would skip the workflow(s) below."
+    else:
+        head = f"## Drift: {n} workflow(s) were archived or deleted in n8n"
+        intro = "Their files are still in Git. The deploy skips these workflows until that is settled."
+    if overridden:
+        intro = (
+            f"{OVERRIDE_VAR}=true: these workflows are being CREATED AGAIN by the deploy, as new workflows. "
+            "An archived one stays in n8n's archive."
+        )
+    lines = [head, "", intro, ""]
+    for item in items:
+        lines += describe_removed(item)
+    if overridden:
+        return "\n".join(lines)
+    lines += [
+        "## What to do next",
         "",
-        f"{names}. This merge request doesn't change them, so it isn't blocked. The deploy skips them",
-        "until the `import` job brings those changes into Git.",
-    ])
+        "Ask whoever removed the workflow in n8n, then do one of these:",
+        "",
+        "- **It should stay removed.** Delete its file from Git. The `import` job does that for you: it opens a",
+        "  merge request that removes the file.",
+    ] + IMPORT_HOWTO[:3]
+    if any(i.how == "archived" for i in items):
+        lines += [
+            "- **It was archived by mistake.** Restore it in n8n (open the archived workflow and choose",
+            "  *Unarchive*). Archiving also turned it off, so turn it on again if it was on. Then run the",
+            "  deploy again: it is updated like any other workflow.",
+        ]
+    lines += [
+        f"- **It should be created again from Git.** Run the deploy once with {OVERRIDE_VAR}=true",
+        f"  {OVERRIDE_HOWTO}.",
+    ]
+    if any(i.how == "deleted" for i in items):
+        lines += [
+            "",
+            "Is the file new, copied from another n8n? Then remove `_n8n_gitops.id` from it and it deploys as a",
+            "new workflow.",
+        ]
+    return "\n".join(lines)
+
+
+def render_removed_files(gone: List[Tuple[str, Path, str]]) -> str:
+    """Import report: files removed because their workflow is gone from n8n."""
+    lines = [
+        f"## Removed {len(gone)} workflow file(s): their workflow is gone from n8n",
+        "",
+        "These workflows were removed in n8n, so their files are removed from Git too:",
+        "",
+    ]
+    lines += [f"- {name!r} ({path}): {how} in n8n" for name, path, how in gone]
+    lines += [
+        "",
+        "Merging this keeps them removed. Should one come back instead? Leave its file out of this merge",
+        "request (restore the file), then restore the workflow in n8n or run the deploy once with",
+        f"{OVERRIDE_VAR}=true to create it again.",
+    ]
+    return "\n".join(lines)
+
+
+def render_unrelated(edits: List[ManualEdit], removed: Optional[List[Removed]] = None) -> str:
+    """Short note for a merge request: drift in workflows it doesn't touch."""
+    lines = []
+    if edits:
+        names = ", ".join(repr(e.name) for e in edits)
+        lines += [
+            f"## Note: {len(edits)} other workflow(s) were changed directly in n8n",
+            "",
+            f"{names}. This merge request doesn't change them, so it isn't blocked. The deploy skips them",
+            "until the `import` job brings those changes into Git.",
+        ]
+    if removed:
+        names = ", ".join(repr(r.name) for r in removed)
+        lines += ([""] if lines else []) + [
+            f"## Note: {len(removed)} other workflow(s) were archived or deleted in n8n",
+            "",
+            f"{names}. This merge request doesn't change them, so it isn't blocked. The deploy skips them",
+            "until their files are removed from Git (the `import` job does that) or they are restored in n8n.",
+        ]
+    return "\n".join(lines)
 
 
 def render_branch_changes(changes: List[Tuple[str, Path, List[str]]]) -> str:

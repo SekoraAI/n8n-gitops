@@ -78,12 +78,37 @@ class CreateUpdateTests(DeployTestCase):
     def test_match_by_id(self):
         wf_id = self.fake.add(make_workflow("Old Name"))
         write_workflow(self.dir, "a.json", make_workflow("New Name", _n8n_gitops={"id": wf_id}))
-        write_workflow(self.dir, "b.json", make_workflow("Fresh", _n8n_gitops={"id": "missing"}))
+        write_workflow(self.dir, "b.json", make_workflow("Fresh"))
         code, out = run([], dict(self.env, N8N_MATCH_BY="id"))
         self.assertEqual(code, 0, out)
         self.assertEqual(self.fake.workflows[wf_id]["name"], "New Name")
-        self.assertIn("id missing not found", out)
         self.assertIn("new id is", out)
+
+    def test_ids_from_another_instance_are_created(self):
+        """A fresh instance, or files exported elsewhere: no id is known here, so nothing counts as deleted."""
+        write_workflow(self.dir, "a.json", make_workflow("A", _n8n_gitops={"id": "from-staging-1"}))
+        write_workflow(self.dir, "b.json", make_workflow("B", _n8n_gitops={"id": "from-staging-2"}))
+        for mode in ("name", "id"):
+            fake = FakeN8n()
+            self.addCleanup(fake.close)
+            code, out = run([], dict(env_for(fake, self.dir), N8N_MATCH_BY=mode))
+            self.assertEqual(code, 0, out)
+            self.assertEqual(len(fake.workflows), 2)
+            self.assertNotIn("deleted in n8n", out)
+
+    def test_id_that_is_gone_is_not_created_again(self):
+        wf_id = self.fake.add(make_workflow("Kept"))
+        write_workflow(self.dir, "a.json", make_workflow("Kept", _n8n_gitops={"id": wf_id}))
+        write_workflow(self.dir, "b.json", make_workflow("Gone", _n8n_gitops={"id": "wf-deleted"}))
+        for mode in ("name", "id"):
+            code, out = run([], dict(self.env, N8N_MATCH_BY=mode))
+            self.assertEqual(code, deploy_n8n.EXIT_PROTECTED, out)
+            self.assertIn("Deleted in n8n. The file says it is n8n workflow wf-deleted", out)
+            self.assertEqual(self.fake.writes(), [])
+        code, out = run([], dict(self.env, N8N_OVERWRITE_DRIFT="true"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("CREATED AGAIN", out)
+        self.assertTrue(self.fake.by_name("Gone"))
 
     def test_validation_failure_blocks_deploy(self):
         bad = make_workflow("A")

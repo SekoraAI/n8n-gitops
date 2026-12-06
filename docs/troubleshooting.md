@@ -87,6 +87,13 @@ your copy, next to `.gitlab-ci.yml`.
 The job image has no git, or the checkout is shallow. See
 [DEPLOYMENT.md](../DEPLOYMENT.md#12-the-check-cant-read-git-history-or-cant-write-the-tag).
 
+**`workflow(s) not deployed: they were archived or deleted in n8n`**
+The file is in Git, but someone removed the workflow in n8n, and the deploy
+won't bring it back by itself. Run `import` to remove the file, or restore the
+workflow in n8n. See
+[DEPLOYMENT.md](../DEPLOYMENT.md#11-a-workflow-was-deleted-or-archived-in-n8n).
+For a new file copied from another n8n, remove `_n8n_gitops.id` from it.
+
 **A workflow edited in the UI was overwritten**
 Only possible with `N8N_OVERWRITE_DRIFT=true`, or from a folder that is not a
 Git checkout. Recover the previous version from n8n's workflow history (where

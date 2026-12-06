@@ -20,6 +20,10 @@ in the [README](README.md) and [docs/getting-started.md](docs/getting-started.md
   | Something else | Someone changed it in n8n | **That workflow is skipped** |
   | A change the file already includes | It was brought into Git already | Deployed |
 
+- **A deploy never brings back a workflow someone archived or deleted in n8n.**
+  The file is still in Git, but the workflow is skipped and its job fails until
+  someone decides: remove the file, or restore the workflow
+  ([scenario 11](#11-a-workflow-was-deleted-or-archived-in-n8n)).
 - **One drifted workflow doesn't hold up the others.** Every workflow gets its
   own job. The job of a workflow that was changed in n8n fails (exit code 3)
   with a report: which workflow, when n8n last saved it, what changed, and what
@@ -36,7 +40,7 @@ in the [README](README.md) and [docs/getting-started.md](docs/getting-started.md
 
 Exit codes of `deploy_n8n.py`: `0` done, `1` error, `2` drift found
 (`--check-drift`), `3` one or more workflows were not deployed, to protect
-changes made in n8n.
+changes made in n8n (edited, archived or deleted there).
 
 ## One job per workflow
 
@@ -329,9 +333,53 @@ committed to Git, so there is nothing to merge from.`
 
 ### 11. A workflow was deleted or archived in n8n
 
-The deploy sees no workflow to protect and creates it again from the file.
-If it should be gone, delete the file in a merge request. (Use `prune` to clean
-up the other way round: workflows in n8n that aren't in the repo.)
+*A client archives "Old report" in n8n. Its file is still in Git.*
+
+**What you see:** the deploy does not create it again. Its job fails:
+
+```
+## 1 workflow(s) not deployed: they were archived or deleted in n8n
+
+### 'Old report' (workflows/old-report.json)
+
+Archived in n8n (n8n id 57, last changed 2026-12-05 09:30 UTC).
+```
+
+Every other workflow is deployed as usual. A merge request is blocked only
+when it changes that workflow.
+
+**Resolve.** Ask whoever removed it, then do one of these:
+- **It should stay removed:** run `import`. Its merge request removes the file.
+  Or delete the file yourself in a merge request.
+- **It was archived by mistake:** in n8n, open the archived workflow and choose
+  *Unarchive*. Archiving also turned it off, so turn it on again if it was on.
+  The next deploy treats it like any other workflow.
+- **It should be created again from Git:** run the deploy once with the
+  override (scenario 7). That creates a new workflow; an archived one stays in
+  n8n's archive.
+
+**How the deploy knows.** An archived workflow is still listed by n8n, so that
+case is certain. The file is linked to it by `_n8n_gitops.id`, or by name when
+matching by name. A deleted workflow leaves nothing behind in n8n. The deploy
+reports it only when the file carries the id of the workflow it was imported
+from (`_n8n_gitops.id`), that id is gone, and the ids of other files do exist
+on this n8n. So:
+
+- A file written by hand and never imported has no id. If its workflow is
+  deleted permanently in n8n, the deploy creates it again. n8n makes you
+  archive before deleting, and the archived state is caught, so there is a
+  warning before it gets that far. Running `import` after the first deploy
+  writes the ids into the files and closes the gap.
+- Files whose ids come from another n8n (staging to production, a fresh
+  instance) are created as usual. Nothing there looks deleted.
+
+**Renamed in n8n.** When matching by name, a file whose name is no longer found
+is matched by its `_n8n_gitops.id` instead. A rename made in n8n is then
+reported as a change made in n8n (scenario 1), not deployed as a second
+workflow under the old name.
+
+(Use `prune` to clean up the other way round: workflows in n8n that aren't in
+the repo.)
 
 ### 12. The check can't read Git history, or can't write the tag
 
@@ -354,7 +402,7 @@ when the same value was changed more than once.
 | | |
 |---|---|
 | `N8N_DRIFT_MODE` | `skip` (default): skip workflows changed in n8n, deploy the rest. `stop`: deploy nothing when any workflow has drift. |
-| `N8N_OVERWRITE_DRIFT=true` | Deploy even if it overwrites changes made in n8n. One-off use only. |
+| `N8N_OVERWRITE_DRIFT=true` | Deploy even if it overwrites changes made in n8n, or creates a workflow again that was archived or deleted there. One-off use only. |
 | `N8N_MAX_WORKFLOW_JOBS` | Most workflows that get a job of their own (default `20`). Above it, or with `0`, one job covers everything. |
 | `N8N_DEPLOY_WHEN=manual` | GitLab: deploy jobs wait for ▶, with one extra job for every workflow without a conflict. |
 | `ci_jobs.py plan` / `deploy` | What the `prepare` jobs run. Does a dry run and writes the per-workflow jobs (GitLab: a child pipeline file; GitHub: a job matrix). |
@@ -379,8 +427,10 @@ starting point; when two are equally close, the older one. A wrong guess there
 can cause an extra conflict for a person to settle, never a silent loss.
 
 **Limits.**
-- Only workflow content and on/off state are protected. Tags and settings that
-  the repo file doesn't set are not compared.
+- Only workflow content, on/off state, and archiving or deleting are protected.
+  Tags and settings that the repo file doesn't set are not compared.
+- A workflow deleted permanently in n8n is only noticed when its file has an
+  `_n8n_gitops.id` (see scenario 11).
 - A tag starting with `gitops:` is reserved for the deploy.
 - With a credential map, a credential reference added in n8n is copied into
   the file as-is (the report says so). Check that it refers to the repo-side

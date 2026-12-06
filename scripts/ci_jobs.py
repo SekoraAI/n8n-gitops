@@ -75,8 +75,7 @@ def choose_jobs(plan: Mapping[str, Any], mode: str, max_jobs: int, stop_all: boo
     if not todo:
         return [{"name": nothing, "files": [], "status": "nothing to do"}]
     if len(todo) > max_jobs or (stop_all and mode == "deploy"):
-        drift = any(w.get("drift") for w in todo)
-        return [{"name": f"all {len(todo)} workflows", "files": [], "status": "changed in n8n" if drift else "ready"}]
+        return [{"name": f"all {len(todo)} workflows", "files": [], "status": min(map(_status, todo), key=_STATUS_ORDER.index)}]
     jobs = []
     seen: Dict[str, int] = {}
     for w in todo:
@@ -88,10 +87,19 @@ def choose_jobs(plan: Mapping[str, Any], mode: str, max_jobs: int, stop_all: boo
                 "name": _clean(name),
                 "files": [w["file"]],
                 "action": w.get("action") if w.get("action") != "unchanged" else (w.get("activation") or "unchanged"),
-                "status": "changed in n8n" if w.get("drift") else "ready",
+                "status": _status(w),
             }
         )
     return jobs
+
+
+_STATUS_ORDER = ["changed in n8n", "archived in n8n", "deleted in n8n", "ready"]
+
+
+def _status(w: Mapping[str, Any]) -> str:
+    if w.get("drift"):
+        return "changed in n8n"
+    return f"{w['removed']} in n8n" if w.get("removed") in ("archived", "deleted") else "ready"
 
 
 def _clean(name: str) -> str:
@@ -157,6 +165,12 @@ def overview(mode: str, jobs: List[Dict[str, Any]], markdown: bool = False) -> s
         if mode == "deploy"
         else "changed directly in n8n: its job fails; see the job for what to do",
     }
+    for how in ("archived", "deleted"):
+        notes[f"{how} in n8n"] = (
+            f"{how} in n8n: its job fails and the workflow is not created again"
+            if mode == "deploy"
+            else f"{how} in n8n: its job fails; see the job for what to do"
+        )
     rows = [(job["name"], job.get("action") or "", notes.get(job["status"], job["status"])) for job in jobs]
     title = "Jobs for this deploy" if mode == "deploy" else "Jobs for this merge request"
     if markdown:
