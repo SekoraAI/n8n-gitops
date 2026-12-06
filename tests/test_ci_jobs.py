@@ -24,6 +24,15 @@ class ChooseJobsTests(unittest.TestCase):
         self.assertEqual([(j["name"], j["files"], j["status"]) for j in jobs],
                          [("A", ["workflows/a.json"], "ready"), ("B", ["workflows/b.json"], "changed in n8n")])
 
+    def test_archived_or_deleted_in_n8n_is_not_ready(self):
+        jobs = ci_jobs.choose_jobs(plan(wf("A", removed="archived"), wf("B", removed="deleted"), wf("C")), "deploy", 20)
+        self.assertEqual([j["status"] for j in jobs], ["archived in n8n", "deleted in n8n", "ready"])
+        self.assertIn("archived in n8n: its job fails and the workflow is not created again", ci_jobs.overview("deploy", jobs))
+        text = ci_jobs.gitlab_pipeline("deploy", jobs, manual=True)
+        self.assertIn('"deploy: all 1 workflows without conflicts"', text)
+        one = ci_jobs.choose_jobs(plan(wf("A", removed="archived"), wf("C")), "deploy", 1)
+        self.assertEqual(one[0]["status"], "archived in n8n")
+
     def test_plan_one_job_per_workflow_the_merge_request_changes(self):
         jobs = ci_jobs.choose_jobs(plan(wf("A", changed=True), wf("B", changed=False, drift=True)), "plan", 20)
         self.assertEqual([j["name"] for j in jobs], ["A"])

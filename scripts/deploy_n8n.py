@@ -79,8 +79,11 @@ from validate_workflows import Allowlist, instance_hosts_from_env, validate_file
 from drift import (  # noqa: E402
     OVERRIDE_VAR,
     ManualEdit,
+    Removed,
+    RemovalIndex,
     inspect,
     render_branch_changes,
+    render_removed,
     render_report,
     render_unrelated,
 )
@@ -107,6 +110,7 @@ class Action:
     note: str = ""
     result: str = ""  # filled during execution
     failed: bool = False
+    removed: Optional[Removed] = None  # create only: the workflow was archived or deleted in n8n
 
 
 @dataclass
@@ -137,6 +141,8 @@ def build_plan(files: List[Any], instance: List[Dict[str, Any]], settings: Setti
         by_name[wf.get("name", "")].append(wf)
         by_id[str(wf.get("id"))] = wf
 
+    removal = RemovalIndex([f.data for f in files], instance, settings.match_by)
+    names_in_files = {f.data["name"] for f in files}
     actions: List[Action] = []
     matched_ids = set()
     problems = []
@@ -158,6 +164,14 @@ def build_plan(files: List[Any], instance: List[Dict[str, Any]], settings: Setti
                 )
                 continue
             match = candidates[0] if candidates else None
+            if match is None:
+                # Renamed (in n8n or in the file): the file still carries the id of
+                # the workflow it was imported from. Without this the deploy would
+                # create a second workflow under the file's name.
+                by_file_id = by_id.get(str(workflow_meta(wf).get("id")))
+                if by_file_id is not None and by_file_id.get("name") not in names_in_files:
+                    match = by_file_id
+                    note = f"matched by id: named {by_file_id.get('name')!r} in n8n"
         else:
             wf_id = workflow_meta(wf).get("id")
             if wf_id is not None:
@@ -168,7 +182,10 @@ def build_plan(files: List[Any], instance: List[Dict[str, Any]], settings: Setti
         want_active = desired_active(wf, settings.activate)
         if match is None:
             activation = "activate" if want_active else None
-            actions.append(Action(wf_file.path, name, "create", wf, activation=activation, note=note))
+            removed = removal.check(wf_file.path, wf)
+            if removed:
+                note = f"{removed.how} in n8n"
+            actions.append(Action(wf_file.path, name, "create", wf, activation=activation, note=note, removed=removed))
             continue
         match_id = str(match.get("id"))
         matched_ids.add(match_id)
@@ -512,10 +529,17 @@ def write_plan_json(path: str, plan: Optional[Plan], edits: Iterable[ManualEdit]
                 "activation": a.activation,
                 "needs_deploy": a.kind in ("create", "update") or bool(a.activation),
                 "drift": a.path.resolve() in drifted,
+                "removed": a.removed.how if a.removed else None,
                 "changed": None if changed is None else a.path.resolve() in changed,
             }
         )
     Path(path).write_text(json.dumps({"configured": plan is not None, "workflows": workflows}, indent=2) + "\n", encoding="utf-8")
+
+
+def held_reason(edits: int, removed: int) -> str:
+    if edits and removed:
+        return "changed, archived or deleted directly in n8n"
+    return "changed directly in n8n" if edits else "archived or deleted in n8n"
 
 
 SHALLOW_HINT = (
@@ -666,7 +690,9 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
 
     # Merge request dry run: say what the branch changes, and only block on
     # drift in the workflows it changes.
+    removed = [a.removed for a in plan.actions if a.removed]
     blocking = edits
+    blocking_removed = removed
     changed = None
     if dry_run and not args.check_drift:
         context = "check"  # a plain dry run; becomes "plan" below when it is a merge request
@@ -681,8 +707,10 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
                 publish_report(render_branch_changes(rows), environ)
             blocking = [e for e in edits if e.path.resolve() in changed]
             unrelated = [e for e in edits if e.path.resolve() not in changed]
-            if unrelated and context == "plan":
-                publish_report(render_unrelated(unrelated), environ)
+            blocking_removed = [r for r in removed if r.path.resolve() in changed]
+            unrelated_removed = [r for r in removed if r.path.resolve() not in changed]
+            if (unrelated or unrelated_removed) and context == "plan":
+                publish_report(render_unrelated(unrelated, unrelated_removed), environ)
 
     if blocking or (edits and context != "plan"):
         shown = blocking if context == "plan" else edits
@@ -691,6 +719,12 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
         )
         if history is not None and history.shallow:
             warn(SHALLOW_HINT)
+    if blocking_removed or (removed and context != "plan"):
+        shown_removed = blocking_removed if context == "plan" else removed
+        publish_report(
+            render_removed(shown_removed, context, overridden=overridden and context == "deploy", stop_all=stop_all),
+            environ,
+        )
     if problem:
         if context == "deploy" and not overridden:
             error(
@@ -705,7 +739,9 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
         log("")
         if edits:
             log(f"Drift detected: {len(edits)} workflow(s) were changed directly in n8n (see above).")
-        if drift and len(edits) < sum(1 for a in plan.actions if a.kind in ("create", "update") or a.activation):
+        if removed:
+            log(f"Drift detected: {len(removed)} workflow(s) were archived or deleted in n8n (see above).")
+        if drift and len(edits) + len(removed) < sum(1 for a in plan.actions if a.kind in ("create", "update") or a.activation):
             log("Drift detected: the repo has changes that are not deployed yet.")
         if not drift:
             log("No drift: the instance matches the repo.")
@@ -718,21 +754,25 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
             prune(plan, client, settings, confirm=False, dry_run=True)
         log("")
         log("Dry run: no changes were made.")
-        if blocking and not overridden:
-            error(f"{len(blocking)} workflow(s) were changed directly in n8n; see 'What to do next' above")
+        held = len(blocking) + len(blocking_removed)
+        if held and not overridden:
+            error(f"{held} workflow(s) were {held_reason(len(blocking), len(blocking_removed))}; see 'What to do next' above")
             return EXIT_PROTECTED
         return 0
 
     protected = 0
-    if edits and not overridden:
+    reason = held_reason(len(edits), len(removed))
+    if (edits or removed) and not overridden:
+        protected = len(edits) + len(removed)
         if stop_all:
-            error(f"deploy stopped: {len(edits)} workflow(s) were changed directly in n8n; see 'What to do next' above")
+            error(f"deploy stopped: {protected} workflow(s) were {reason}; see 'What to do next' above")
             return EXIT_PROTECTED
         drifted = {e.path for e in edits}
         for a in plan.actions:
             if a.path in drifted:
                 a.kind, a.activation, a.result = "skip", None, "SKIPPED: changed directly in n8n"
-        protected = len(edits)
+            elif a.removed:
+                a.kind, a.activation, a.result = "skip", None, f"SKIPPED: {a.removed.how} in n8n"
 
     # 5. Apply.
     execute(plan, client, settings, args.continue_on_error)
@@ -746,7 +786,7 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
         if prune(plan, client, settings, confirm=args.confirm_prune, dry_run=False):
             return 1
     if protected:
-        error(f"{protected} workflow(s) were not deployed: changed directly in n8n; see 'What to do next' above")
+        error(f"{protected} workflow(s) were not deployed: {reason}; see 'What to do next' above")
         return EXIT_PROTECTED
     return 0
 

@@ -96,6 +96,20 @@ class ExportTests(unittest.TestCase):
         run(["--prune-stale"], self.env)
         self.assertEqual(sorted(p.name for p in self.dir.glob("*.json")), ["second-name.json"])
 
+    def test_archived_workflow_without_an_id_in_its_file_is_stale(self):
+        self.fake.add(make_workflow("Kept"))
+        archived = self.fake.add(make_workflow("Hand Written"))
+        run([], self.env)
+        path = self.dir / "hand-written.json"
+        data = json.loads(path.read_text())
+        del data["_n8n_gitops"]
+        path.write_text(json.dumps(data))
+        self.fake.workflows[archived]["isArchived"] = True
+        code, out = run(["--prune-stale"], self.env)
+        self.assertEqual(code, 0, out)
+        self.assertIn("remove (archived in n8n", out)
+        self.assertEqual(sorted(p.name for p in self.dir.glob("*.json")), ["kept.json"])
+
     def test_keeps_inline_allowlist(self):
         wf_id = self.fake.add(make_workflow("A"))
         run([], self.env)

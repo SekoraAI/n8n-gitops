@@ -8,8 +8,10 @@ Usage:
   python3 scripts/export_n8n.py [--output-dir DIR] [--dry-run] [--prune-stale] [--merge]
 
   --dry-run      show what would change; write nothing
-  --prune-stale  delete repo files whose workflow (by _n8n_gitops.id) no longer
-                 exists on the source instance. Files without an id are never deleted.
+  --prune-stale  delete repo files whose workflow (by _n8n_gitops.id) was archived
+                 or deleted on the source instance. A file without an id is only
+                 deleted when n8n has an archived workflow with its name and no
+                 other workflow with that name.
   --merge        don't overwrite repo files with the n8n version. Instead, merge
                  only what was changed directly in n8n into them, keeping the
                  repo's own changes (including ones not deployed yet). Needs the
@@ -50,7 +52,7 @@ from n8n_client import (  # noqa: E402
     workflow_meta,
 )
 from validate_workflows import Allowlist, scan_secrets  # noqa: E402
-from drift import inspect, render_report  # noqa: E402
+from drift import inspect, render_removed_files, render_report  # noqa: E402
 from git_history import GitHistory, GitUnavailable  # noqa: E402
 from n8n_client import env_str, load_credential_map  # noqa: E402
 
@@ -216,20 +218,36 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
         if findings:
             secret_files.append((target, findings))
 
+    # Files whose workflow was archived or deleted in n8n. A file without an id
+    # counts only when n8n has an archived workflow with its name and no other.
+    archived_ids = {str(wf.get("id")) for wf in summaries if is_archived(wf)}
+    archived_names = {wf.get("name") for wf in summaries if is_archived(wf)}
+    live_names = {wf.get("name") for wf in summaries if not is_archived(wf)}
+    live_ids = {str(wf.get("id")) for wf in summaries if not is_archived(wf)}
     stale = []
+    gone = []  # (name, path, "archived" | "deleted")
     for wf_file in existing_files:
         meta = workflow_meta(wf_file.data or {})
         wf_id = str(meta.get("id", ""))
         data = wf_file.data or {}
-        if wf_id and wf_id not in written_ids and in_scope(str(data.get("name", "")), data.get("tags") or [], settings):
-            stale.append(wf_file.path)
-    for path in stale:
+        name = str(data.get("name", ""))
+        if not in_scope(name, data.get("tags") or [], settings):
+            continue
+        if wf_id and wf_id not in written_ids:
+            how = "archived" if wf_id in archived_ids else "no longer selected by the filters" if wf_id in live_ids else "deleted"
+        elif not wf_id and settings.match_by == "name" and name in archived_names and name not in live_names:
+            how = "archived"
+        else:
+            continue
+        stale.append(wf_file.path)
+        gone.append((name, wf_file.path, how))
+    for name, path, how in gone:
         if args.prune_stale:
-            log(f"  remove (no longer on source): {path}")
+            log(f"  remove ({how} in n8n; no longer on source): {path}")
             if not dry_run:
                 path.unlink()
         else:
-            log(f"  stale (no longer on source, kept; use --prune-stale to remove): {path}")
+            log(f"  stale ({how} in n8n; no longer on source, kept; use --prune-stale to remove): {path}")
 
     for path, findings in secret_files:
         for f in findings:
@@ -240,8 +258,11 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
             "validation will fail until they are removed or allowlisted."
         )
 
-    if edits:
-        report = render_report(edits, "sync")
+    parts = [render_report(edits, "sync")] if edits else []
+    if args.merge and args.prune_stale and gone:
+        parts.append(render_removed_files(gone))
+    if parts:
+        report = "\n\n".join(parts)
         log("")
         for line in report.splitlines():
             log(line)

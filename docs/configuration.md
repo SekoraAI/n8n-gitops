@@ -73,7 +73,7 @@ pull requests from forks can't.
 | `N8N_DRIFT_MODE` | `skip` | What a deploy does when workflows were changed directly in n8n. `skip`: leave those alone, deploy the rest, end with exit code 3. `stop`: deploy nothing. See [DEPLOYMENT.md](../DEPLOYMENT.md). |
 | `N8N_MAX_WORKFLOW_JOBS` | `20` | `plan` and `deploy` give each workflow its own job, up to this many. Above it, one job covers everything. `0`: always one job. See [DEPLOYMENT.md](../DEPLOYMENT.md#one-job-per-workflow). |
 | `N8N_DEPLOY_WHEN` | `auto` | GitLab only. `manual`: the deploy jobs wait for you to press ▶, and one extra job deploys every workflow without a conflict. On GitHub, use required reviewers on the environment. |
-| `N8N_OVERWRITE_DRIFT` | `false` | One-off: let a deploy overwrite workflows that were changed directly in n8n. Never set it permanently. See [DEPLOYMENT.md](../DEPLOYMENT.md#7-the-change-in-n8n-should-be-thrown-away). |
+| `N8N_OVERWRITE_DRIFT` | `false` | One-off: let a deploy overwrite workflows that were changed directly in n8n, and create workflows again that were archived or deleted there. Never set it permanently. See [DEPLOYMENT.md](../DEPLOYMENT.md#7-the-change-in-n8n-should-be-thrown-away). |
 | `N8N_DRY_RUN` | `false` | Forces every deploy to be a dry run (no writes to n8n), same as `deploy_n8n.py --dry-run`. Handy while testing a new project. Does not affect `import`/`export_n8n.py`, which never writes to n8n (use `export_n8n.py --dry-run` to preview without writing files). |
 
 ## Import job
@@ -96,12 +96,16 @@ pull requests from forks can't.
 
 - **`name`** (default): a repo file updates the instance workflow with exactly the
   same name. If the instance has two workflows with that name, the deploy stops
-  before making any change and tells you which ids clash. Renaming a workflow
-  in its file therefore creates a new workflow and leaves the old one as
-  "instance-only".
+  before making any change and tells you which ids clash. When no workflow has
+  the file's name, the file's `_n8n_gitops.id` is tried (imported files have
+  one), so a rename, in the file or in n8n, keeps pointing at the same
+  workflow. Renaming a workflow in a file without an id creates a new workflow
+  and leaves the old one as "instance-only".
 - **`id`**: a repo file updates the workflow whose id is in the file's
-  `_n8n_gitops.id`. Files without an id, or whose id is not on the instance, are
-  created, and the log prints the new id. Put that id in the file (or re-import)
+  `_n8n_gitops.id`. Files without an id are created, and the log prints the
+  new id. So are files whose id is not on the instance, unless other files'
+  ids are: then the workflow was deleted in n8n and the deploy skips it
+  ([DEPLOYMENT.md](../DEPLOYMENT.md#11-a-workflow-was-deleted-or-archived-in-n8n)). Put that id in the file (or re-import)
   so the next deploy updates instead of creating. Use `id` when names change
   often or are not unique. Ids differ between instances, so `id` suits a single
   instance best.

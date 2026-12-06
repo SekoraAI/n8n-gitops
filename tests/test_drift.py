@@ -477,6 +477,162 @@ class DriftScenarioTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         return json.loads(output.read_text().split("matrix=", 1)[1]), out
 
+    # -- archived or deleted in n8n --------------------------------------------
+
+    def archive_in_n8n(self, name):
+        wf = self.live(name)
+        wf.update(isArchived=True, active=False, updatedAt="2026-12-05T09:30:00.000Z")
+
+    def creates(self):
+        return [c for c in self.fake.writes() if c[0] == "POST" and c[1].endswith("/workflows")]
+
+    def test_archived_in_n8n_is_not_created_again(self):
+        """Scenario 11: someone archives A in n8n; a change to B is merged. A stays archived, B is deployed."""
+        self.archive_in_n8n("A")
+        self.edit_file("b.json", lambda wf: node(wf, "Set")["parameters"].update(note="unrelated"))
+        self.commit("Unrelated change to B")
+
+        code, out = self.deploy()
+        self.assertEqual(code, deploy_n8n.EXIT_PROTECTED, out)
+        self.assertEqual(self.creates(), [])
+        self.assertEqual(len(self.fake.by_name("A")), 1)
+        self.assertEqual(node(self.live("B"), "Set")["parameters"]["note"], "unrelated", "B is deployed")
+        self.assertIn("1 workflow(s) not deployed: they were archived or deleted in n8n", out)
+        self.assertIn("Archived in n8n (n8n id wf1, last changed 2026-12-05 09:30 UTC)", out)
+        self.assertIn("It should stay removed", out)
+        self.assertIn("Unarchive", out)
+        self.assertIn("SKIPPED: archived in n8n", out)
+
+        # It keeps being skipped until someone decides.
+        code, out = self.deploy()
+        self.assertEqual(code, deploy_n8n.EXIT_PROTECTED, out)
+        self.assertEqual(self.creates(), [])
+
+    def test_archived_then_restored_in_n8n_deploys_as_usual(self):
+        self.archive_in_n8n("A")
+        self.assertEqual(self.deploy()[0], deploy_n8n.EXIT_PROTECTED)
+        self.fake.by_name("A")[0].update(isArchived=False)
+        # Archiving turned it off. Until someone turns it on again, that is a change made in n8n.
+        code, out = self.deploy()
+        self.assertEqual(code, deploy_n8n.EXIT_PROTECTED, out)
+        self.assertIn("workflow turned OFF", out)
+        self.fake.by_name("A")[0].update(active=True)
+        self.edit_file("a.json", lambda wf: node(wf, "Set")["parameters"].update(note="mine"))
+        self.commit("Change A")
+        self.deploy_ok()
+        self.assertEqual(len(self.fake.by_name("A")), 1)
+        self.assertEqual(node(self.live("A"), "Set")["parameters"]["note"], "mine")
+
+    def test_archived_removed_from_git_by_the_import(self):
+        self.archive_in_n8n("A")
+        code, out = self.sync("--prune-stale", "--report", str(self.repo / "report.md"))
+        self.assertEqual(code, 0, out)
+        self.assertFalse((self.dir / "a.json").exists())
+        self.assertTrue((self.dir / "b.json").exists())
+        report = (self.repo / "report.md").read_text()
+        self.assertIn("Removed 1 workflow file(s)", report)
+        self.assertIn("'A'", report)
+        (self.repo / "report.md").unlink()
+        self.commit("Import: A was archived in n8n")
+        out = self.deploy_ok()
+        self.assertEqual(self.creates(), [])
+
+    def test_override_creates_the_archived_workflow_again(self):
+        self.archive_in_n8n("A")
+        out = self.deploy_ok(N8N_OVERWRITE_DRIFT="true")
+        self.assertIn("CREATED AGAIN", out)
+        self.assertEqual(len(self.creates()), 1)
+        self.assertEqual(len([wf for wf in self.fake.by_name("A") if not wf.get("isArchived")]), 1)
+        self.fake.calls.clear()
+        self.deploy_ok()
+        self.assertEqual(self.creates(), [], "the new copy is matched from now on")
+
+    def test_stop_mode_stops_for_an_archived_workflow(self):
+        self.archive_in_n8n("A")
+        self.edit_file("b.json", lambda wf: node(wf, "Set")["parameters"].update(note="unrelated"))
+        self.commit("Unrelated change to B")
+        code, out = self.deploy(N8N_DRIFT_MODE="stop")
+        self.assertEqual(code, deploy_n8n.EXIT_PROTECTED, out)
+        self.assertIn("Deploy stopped: 1 workflow(s) were archived or deleted in n8n", out)
+        self.assertEqual(self.fake.writes(), [])
+
+    def test_merge_request_that_changes_an_archived_workflow_is_blocked_others_are_not(self):
+        self.archive_in_n8n("A")
+        self.git("checkout", "-q", "-b", "feature-b")
+        self.edit_file("b.json", lambda wf: node(wf, "Set")["parameters"].update(note="mine"))
+        self.commit("Change B")
+        code, out = self.deploy("--dry-run", "--changed-since", "main")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Note: 1 other workflow(s) were archived or deleted in n8n", out)
+        self.assertNotIn("What to do next", out)
+
+        self.edit_file("a.json", lambda wf: node(wf, "Set")["parameters"].update(note="mine"))
+        self.commit("Change A")
+        code, out = self.deploy("--dry-run", "--changed-since", "main")
+        self.assertEqual(code, deploy_n8n.EXIT_PROTECTED, out)
+        self.assertIn("This merge request changes 1 workflow(s) that were archived or deleted in n8n", out)
+        self.assertEqual(self.fake.writes(), [])
+
+    def test_drift_check_reports_archived(self):
+        self.archive_in_n8n("A")
+        code, out = self.deploy("--check-drift")
+        self.assertEqual(code, deploy_n8n.EXIT_DRIFT, out)
+        self.assertIn("Drift: 1 workflow(s) were archived or deleted in n8n", out)
+        self.assertNotIn("the repo has changes that are not deployed yet", out)
+
+    def import_ids(self):
+        """Run a plain import, so the files carry the ids of their n8n workflows."""
+        code, out = run(export_n8n, [], self.env)
+        self.assertEqual(code, 0, out)
+        self.commit("Import from n8n")
+        self.deploy_ok()
+        self.fake.calls.clear()
+
+    def test_deleted_in_n8n_is_not_created_again(self):
+        self.import_ids()
+        gone = self.live("A")["id"]
+        del self.fake.workflows[gone]
+        code, out = self.deploy()
+        self.assertEqual(code, deploy_n8n.EXIT_PROTECTED, out)
+        self.assertEqual(self.creates(), [])
+        self.assertIn(f"Deleted in n8n. The file says it is n8n workflow {gone}", out)
+
+        matrix, out = self.ci_jobs("deploy")
+        self.assertEqual([m["name"] for m in matrix], ["deploy: A"])
+        self.assertIn("deleted in n8n: its job fails and the workflow is not created again", out)
+
+        code, out = self.sync("--prune-stale")
+        self.assertEqual(code, 0, out)
+        self.assertFalse((self.dir / "a.json").exists())
+        self.commit("Import: A was deleted in n8n")
+        self.deploy_ok()
+        self.assertEqual(self.creates(), [])
+
+    def test_renamed_in_n8n_is_not_created_a_second_time(self):
+        self.import_ids()
+        self.edit_in_n8n("A", lambda wf: wf.update(name="A (client)"))
+        code, out = self.deploy()
+        self.assertEqual(code, deploy_n8n.EXIT_PROTECTED, out)
+        self.assertEqual(self.fake.writes(), [])
+        self.assertIn("were changed directly in n8n", out)
+        self.assertIn("A (client)", out)
+
+        code, out = self.sync()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.read("a.json")["name"], "A (client)")
+        self.commit("Import: renamed in n8n")
+        self.deploy_ok()
+        self.assertEqual(len(self.fake.workflows), 2)
+
+    def test_renamed_in_git_updates_the_same_workflow(self):
+        self.import_ids()
+        self.edit_file("a.json", lambda wf: wf.update(name="A v2"))
+        self.commit("Rename A")
+        self.deploy_ok()
+        self.assertEqual(self.creates(), [])
+        self.assertEqual(len(self.fake.workflows), 2)
+        self.assertTrue(self.fake.by_name("A v2"))
+
     def test_one_deploy_job_per_workflow_drifted_job_fails_others_deploy(self):
         self.edit_in_n8n("A", lambda wf: node(wf, "Set")["parameters"]["values"]["string"][0].update(value="hotfix"))
         self.edit_file("b.json", lambda wf: node(wf, "Set")["parameters"].update(note="unrelated"))
