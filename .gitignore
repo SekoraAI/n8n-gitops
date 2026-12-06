@@ -19,3 +19,4 @@ venv/
 /out/
 /tmp/
 .DS_Store
+/.idea/
