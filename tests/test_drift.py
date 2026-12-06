@@ -15,6 +15,7 @@ from unittest import mock
 
 from fake_n8n import FakeN8n, env_for, make_workflow, write_workflow
 
+import ci_jobs
 import deploy_n8n
 import export_n8n
 
@@ -418,6 +419,94 @@ class DriftScenarioTests(unittest.TestCase):
             self.assertIn("git is not installed", out)
             self.assertEqual(self.fake.writes(), [])
             self.deploy_ok(N8N_OVERWRITE_DRIFT="true")
+
+    # -- one CI job per workflow (scripts/ci_jobs.py) --------------------------
+
+    def ci_jobs(self, *argv, **extra_env):
+        """Run the generator for GitHub and return (matrix, log)."""
+        output = self.repo / "github-output.txt"
+        output.write_text("")
+        env = dict(self.env, GITHUB_OUTPUT=str(output), **extra_env)
+        code, out = run(ci_jobs, [*argv, "--github"], env)
+        self.assertEqual(code, 0, out)
+        return json.loads(output.read_text().split("matrix=", 1)[1]), out
+
+    def test_one_deploy_job_per_workflow_drifted_job_fails_others_deploy(self):
+        self.edit_in_n8n("A", lambda wf: node(wf, "Set")["parameters"]["values"]["string"][0].update(value="hotfix"))
+        self.edit_file("b.json", lambda wf: node(wf, "Set")["parameters"].update(note="unrelated"))
+        write_workflow(self.dir, "c.json", make_workflow("C"))
+        self.commit("Change B, add C")
+
+        matrix, out = self.ci_jobs("deploy")
+        self.assertEqual(self.fake.writes(), [], "creating the job list must not write to n8n")
+        self.assertEqual([m["name"] for m in matrix], ["deploy: A", "deploy: B", "deploy: C"])
+        self.assertIn("changed directly in n8n: its job fails and nothing is overwritten", out)
+
+        results = {m["name"]: self.deploy(N8N_ONLY=m["files"]) for m in matrix}
+        code, out = results["deploy: A"]
+        self.assertEqual(code, deploy_n8n.EXIT_PROTECTED, out)
+        self.assertIn("What to do next", out)
+        self.assertNotIn("'B'", out)
+        self.assertEqual(results["deploy: B"][0], 0, results["deploy: B"][1])
+        self.assertEqual(results["deploy: C"][0], 0, results["deploy: C"][1])
+        self.assertEqual(node(self.live("A"), "Set")["parameters"]["values"]["string"][0]["value"], "hotfix")
+        self.assertEqual(node(self.live("B"), "Set")["parameters"]["note"], "unrelated")
+        self.assertTrue(self.fake.by_name("C"))
+
+        # Afterwards only the protected workflow is left.
+        matrix, _ = self.ci_jobs("deploy")
+        self.assertEqual([m["name"] for m in matrix], ["deploy: A"])
+
+    def test_nothing_to_deploy_is_one_job_that_passes(self):
+        matrix, _ = self.ci_jobs("deploy")
+        self.assertEqual(matrix, [{"name": "deploy: no workflow changes", "files": ""}])
+        self.deploy_ok(N8N_ONLY=matrix[0]["files"])
+
+    def test_one_plan_job_per_workflow_the_merge_request_changes(self):
+        self.git("checkout", "-q", "-b", "feature")
+        self.edit_file("a.json", lambda wf: node(wf, "Set")["parameters"].update(note="a2"))
+        self.edit_file("b.json", lambda wf: node(wf, "Set")["parameters"].update(note="b2"))
+        self.commit("Change A and B")
+        self.edit_in_n8n("A", lambda wf: node(wf, "Set")["parameters"]["values"]["string"][0].update(value="hotfix"))
+
+        matrix, out = self.ci_jobs("plan", "--changed-since", "main", N8N_PLAN_URL=self.env["N8N_URL"], N8N_PLAN_API_KEY=self.env["N8N_API_KEY"])
+        self.assertEqual([m["name"] for m in matrix], ["plan: A", "plan: B"])
+        plan_env = dict(N8N_PLAN_URL=self.env["N8N_URL"], N8N_PLAN_API_KEY=self.env["N8N_API_KEY"])
+        argv = ["--dry-run", "--target", "plan", "--skip-if-unconfigured", "--changed-since", "main"]
+        code, out = self.deploy(*argv, N8N_ONLY=matrix[0]["files"], **plan_env)
+        self.assertEqual(code, deploy_n8n.EXIT_PROTECTED, out)
+        self.assertIn("What this merge request changes", out)
+        self.assertNotIn("'B'", out, "each job only talks about its own workflow")
+        code, out = self.deploy(*argv, N8N_ONLY=matrix[1]["files"], **plan_env)
+        self.assertEqual(code, 0, out)
+        self.assertIn("'B'", out)
+        self.assertNotIn("'A'", out)
+        self.assertEqual(self.fake.writes(), [])
+
+    def test_plan_jobs_without_a_plan_key_skip(self):
+        env = {k: v for k, v in self.env.items() if not k.startswith("N8N_PLAN")}
+        output = self.repo / "github-output.txt"
+        code, out = run(ci_jobs, ["plan", "--changed-since", "main", "--github"], dict(env, GITHUB_OUTPUT=str(output)))
+        self.assertEqual(code, 0, out)
+        matrix = json.loads(output.read_text().split("matrix=", 1)[1])
+        self.assertEqual(len(matrix), 1)
+        self.assertEqual(matrix[0]["files"], "")
+
+    def test_gitlab_child_pipeline_file(self):
+        self.edit_file("b.json", lambda wf: node(wf, "Set")["parameters"].update(note="b2"))
+        self.commit("Change B")
+        target = self.repo / "jobs.yml"
+        code, out = run(ci_jobs, ["deploy", "--gitlab", str(target)], dict(self.env, N8N_DEPLOY_WHEN="manual"))
+        self.assertEqual(code, 0, out)
+        text = target.read_text()
+        self.assertIn('"deploy: B":\n  extends: .n8n-deploy-workflow', text)
+        self.assertIn("when: manual", text)
+
+    def test_failed_dry_run_creates_no_jobs(self):
+        (self.dir / "broken.json").write_text("{not json")
+        code, out = run(ci_jobs, ["deploy", "--gitlab", str(self.repo / "jobs.yml")], self.env)
+        self.assertEqual(code, 1, out)
+        self.assertFalse((self.repo / "jobs.yml").exists())
 
 
 def add_wait(wf):

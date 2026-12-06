@@ -17,6 +17,8 @@ Options:
   --confirm-prune         actually archive/delete them (only with --prune)
   --continue-on-error     keep going after a failed workflow (default: stop)
   --only FILE [FILE ...]  only plan/deploy these workflow files
+                          (also: N8N_ONLY, one file per line)
+  --plan-json FILE        with --dry-run: also write the plan as JSON (for scripts/ci_jobs.py)
   --changed-since REF     for merge request dry runs: REF is the target branch (or
                           its commit). Prints what the branch changes, and fails
                           only for drift in workflows the branch changes.
@@ -39,11 +41,12 @@ from __future__ import annotations
 
 import argparse
 import copy
+import json
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -466,6 +469,28 @@ def publish_report(text: str, environ: Optional[Mapping[str, str]]) -> None:
             warn(f"could not write the GitHub step summary: {exc}")
 
 
+def write_plan_json(path: str, plan: Optional[Plan], edits: Iterable[ManualEdit] = (), changed: Optional[set] = None) -> None:
+    """Machine-readable dry-run result, read by scripts/ci_jobs.py.
+
+    ``plan`` is None when no n8n connection is configured. ``changed`` is the
+    set of files the branch changes (--changed-since), or None when unknown."""
+    drifted = {e.path.resolve() for e in edits}
+    workflows = []
+    for a in plan.actions if plan else []:
+        workflows.append(
+            {
+                "file": a.path.as_posix(),
+                "name": a.name,
+                "action": a.kind,
+                "activation": a.activation,
+                "needs_deploy": a.kind in ("create", "update") or bool(a.activation),
+                "drift": a.path.resolve() in drifted,
+                "changed": None if changed is None else a.path.resolve() in changed,
+            }
+        )
+    Path(path).write_text(json.dumps({"configured": plan is not None, "workflows": workflows}, indent=2) + "\n", encoding="utf-8")
+
+
 SHALLOW_HINT = (
     "This checkout has incomplete Git history (a shallow clone), so an older deployed version may have been "
     "missed. Fetch full history (GitLab: GIT_DEPTH: 0; GitHub: actions/checkout with fetch-depth: 0)."
@@ -513,6 +538,7 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
     parser.add_argument("--continue-on-error", action="store_true")
     parser.add_argument("--only", nargs="+", metavar="FILE")
     parser.add_argument("--changed-since", metavar="REF")
+    parser.add_argument("--plan-json", metavar="FILE")
     parser.add_argument("--workflows-dir", help="override $WORKFLOWS_DIR")
     args = parser.parse_args(argv)
 
@@ -526,6 +552,12 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
         error(str(exc))
         return 1
     dry_run = args.dry_run or settings.dry_run or args.check_drift
+    if not args.only:
+        # The per-workflow CI jobs pass their files this way (one per line).
+        args.only = [line.strip() for line in env_str("N8N_ONLY", "", environ).splitlines() if line.strip()] or None
+    if args.plan_json and not dry_run:
+        error("--plan-json only works together with --dry-run")
+        return 1
 
     # Guard rails for pruning, checked before any network call.
     if args.confirm_prune and not args.prune:
@@ -570,6 +602,8 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
     except ConfigError as exc:
         if args.skip_if_unconfigured:
             log(f"Skipped: {exc}. (Expected for fork merge requests or when no plan key is configured.)")
+            if args.plan_json:
+                write_plan_json(args.plan_json, None)
             return 0
         error(str(exc))
         return 1
@@ -606,10 +640,12 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
     # Merge request dry run: say what the branch changes, and only block on
     # drift in the workflows it changes.
     blocking = edits
+    changed = None
     if dry_run and not args.check_drift:
         context = "check"  # a plain dry run; becomes "plan" below when it is a merge request
     if args.changed_since and history is not None:
-        changed, rows = branch_changes(history, args.changed_since, [f for f in files if f.path in raw_files], settings)
+        shown_files = [f for f in files if only is None or f.path.resolve() in only]
+        changed, rows = branch_changes(history, args.changed_since, shown_files, settings)
         if changed is None:
             warn(f"--changed-since: {args.changed_since!r} is not a known commit in this checkout; checking every workflow")
         else:
@@ -649,6 +685,8 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
         return EXIT_DRIFT if drift else 0
 
     if dry_run:
+        if args.plan_json:
+            write_plan_json(args.plan_json, plan, edits, changed)
         if args.prune:
             prune(plan, client, settings, confirm=False, dry_run=True)
         log("")
