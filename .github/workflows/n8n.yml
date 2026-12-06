@@ -103,7 +103,7 @@ jobs:
 
   plan-workflow:
     needs: plan-prepare
-    name: ${{ matrix.workflow.name || 'plan (one job per workflow)' }}
+    name: ${{ matrix.workflow.name }}
     runs-on: ${{ vars.N8N_RUNNER || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
@@ -193,7 +193,7 @@ jobs:
   deploy-workflow:
     needs: deploy-prepare
     if: ${{ !cancelled() && needs.deploy-prepare.result == 'success' }}
-    name: ${{ matrix.workflow.name || 'deploy (one job per workflow)' }}
+    name: ${{ matrix.workflow.name }}
     runs-on: ${{ vars.N8N_RUNNER || 'ubuntu-latest' }}
     environment: ${{ vars.N8N_ENVIRONMENT_NAME || 'production' }}
     strategy:
