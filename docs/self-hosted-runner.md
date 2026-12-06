@@ -18,7 +18,8 @@ should work there):
 
 ## 2. Send the jobs to it
 
-GitLab cannot take job `tags:` from variables, so edit `.gitlab-ci.yml` and
+GitLab cannot take job `tags:` from variables, so edit `.gitlab/n8n-base.yml`
+(the settings shared by `.gitlab-ci.yml` and the per-workflow jobs) and
 uncomment the block under `default:`:
 
 ```yaml
@@ -31,7 +32,7 @@ default:
 
 That sends every job to your runner. To send only the jobs that talk to n8n,
 put the `tags:` under `.n8n-protected` (`deploy`, `import`, `prune`,
-`drift-check`) and under `plan` instead.
+`drift-check`) and under `.git-history` (`plan`) instead.
 
 ## 3. Certificates
 

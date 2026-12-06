@@ -36,7 +36,7 @@ In n8n, open *Settings → n8n API* and create a key. Recommendations:
 - On versions with scoped keys, grant: `workflow:list`, `workflow:read`,
   `workflow:create`, `workflow:update`, `workflow:activate`, `workflow:deactivate`,
   and for the deploy's `gitops:<commit>` tag: `tag:list`, `tag:create`,
-  `tag:delete`, `workflowTags:update`.
+  `tag:update`, `tag:delete`, `workflowTags:update`.
   Add `workflow:delete` only if you plan to prune.
 - Choose an expiry and put a reminder in your calendar to rotate the key.
 

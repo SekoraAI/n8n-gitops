@@ -43,7 +43,7 @@ with an environment, repository variables and secrets.
 2. **Create an n8n API key.** In n8n: *Settings → n8n API → Create an API key*.
    Use a dedicated n8n user for CI if you can. Newer versions ask for scopes:
    grant `workflow:list/read/create/update/activate/deactivate`,
-   `tag:list/create/delete` and `workflowTags:update`, and
+   `tag:list/create/update/delete` and `workflowTags:update`, and
    `workflow:delete` only if you will prune.
 3. **Add CI/CD variables** in *Settings → CI/CD → Variables*:
 
@@ -96,11 +96,15 @@ table uses GitLab terms; see [the differences on GitHub](docs/github-actions.md#
 | Job | When | What |
 |---|---|---|
 | `validate` | every pipeline | JSON and structure checks, secret scan, unit tests. No network. |
-| `plan` | merge requests | Dry run against n8n using `N8N_PLAN_API_KEY`. Prints what the merge request changes. Fails if a workflow it changes was also changed directly in n8n. Skips cleanly without the key. |
-| `deploy` | default branch, when `workflows/`, `scripts/` or the CI file changed (only once `N8N_URL` is set) | Creates and updates workflows, then sets their activation. Skips (and reports) workflows that were changed directly in n8n. |
+| `plan` | merge requests | Dry run against n8n using `N8N_PLAN_API_KEY`, with one job for each workflow the merge request changes. Prints what the merge request changes. A workflow's job fails if that workflow was also changed directly in n8n. Skips cleanly without the key. |
+| `deploy` | default branch, when `workflows/`, `scripts/` or the CI file changed (only once `N8N_URL` is set) | Creates and updates workflows, then sets their activation, with one job for each workflow that needs deploying. A workflow that was changed directly in n8n is not overwritten: its job fails with a report, and the others are still deployed. |
 | `import` | manual ▶ on default-branch pipelines, or a schedule with `N8N_JOB=import` | Merges what changed in n8n into the repo files, then opens an MR or saves an artifact. |
 | `prune` | manual, only if `N8N_PRUNE=true` | Archives or deletes instance workflows that are not in the repo. |
 | `drift-check` | manual ▶ on *Run pipeline*, or a schedule with `N8N_JOB=drift` (for example, nightly) | Fails if the instance differs from the repo. |
+
+`plan` and `deploy` each start with a `prepare` job that lists the workflows and
+creates their jobs. More in
+[DEPLOYMENT.md](DEPLOYMENT.md#one-job-per-workflow).
 
 Why `plan` needs its own key: GitLab only exposes **protected** variables to
 protected branches, so a merge request pipeline can never see `N8N_API_KEY`.

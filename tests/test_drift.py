@@ -378,6 +378,52 @@ class DriftScenarioTests(unittest.TestCase):
         self.assertIn("could not record the deployed commit as an n8n tag", out)
         self.assertEqual(node(self.live("A"), "Set")["parameters"]["note"], "v2")
 
+    def test_key_that_may_not_set_workflow_tags_leaves_no_tags_behind(self):
+        """Seen on a real instance: the key may create tags but not put them on a workflow."""
+        self.fake.member_key = True
+        for wf in self.fake.workflows.values():  # as if this key had done every deploy
+            wf["tags"] = []
+        self.fake.tags.clear()
+        before = dict(self.fake.tags)
+        for note in ("v2", "v3"):
+            self.edit_file("a.json", lambda wf: node(wf, "Set")["parameters"].update(note=note))
+            self.commit("A " + note)
+            out = self.deploy_ok()
+            self.assertIn("could not record the deployed commit as an n8n tag", out)
+        self.assertEqual(self.fake.tags, before, "no tag may be created when it cannot be attached")
+        self.assertEqual(node(self.live("A"), "Set")["parameters"]["note"], "v3")
+
+    def test_tag_that_can_no_longer_be_updated_is_pointed_out(self):
+        self.fake.member_key = True  # the first deploy could tag; this key cannot
+        self.edit_file("a.json", lambda wf: node(wf, "Set")["parameters"].update(note="v2"))
+        self.commit("A v2")
+        out = self.deploy_ok()
+        self.assertIn('1 deployed workflow(s) still carry an older "gitops:..." tag', out)
+
+    def test_key_that_may_not_delete_tags_reuses_them(self):
+        self.fake.tag_delete_allowed = False
+        for note in ("v2", "v3", "v4"):
+            for name in ("a.json", "b.json"):
+                self.edit_file(name, lambda wf: node(wf, "Set")["parameters"].update(note=note))
+            self.commit("A and B " + note)
+            self.deploy_ok()
+        self.assertEqual(list(self.fake.tags.values()), ["gitops:" + self.head()[:10]], "one tag, renamed on every deploy")
+        self.assertEqual(self.deploy_tags("A"), ["gitops:" + self.head()[:10]])
+
+        # A and B on different commits, then both deployed together: one tag is
+        # renamed, the other cannot be deleted. The deploy still passes.
+        self.edit_file("a.json", lambda wf: node(wf, "Set")["parameters"].update(note="v5"))
+        self.commit("A v5")
+        self.deploy_ok()
+        self.assertEqual(len(self.fake.tags), 2)
+        for name in ("a.json", "b.json"):
+            self.edit_file(name, lambda wf: node(wf, "Set")["parameters"].update(note="v6"))
+        self.commit("A and B v6")
+        out = self.deploy_ok()
+        self.assertIn("could not delete the unused n8n tag", out)
+        self.assertEqual(self.deploy_tags("A"), self.deploy_tags("B"))
+        self.assertEqual(self.deploy_tags("A"), ["gitops:" + self.head()[:10]])
+
     def test_uncommitted_changes_are_not_recorded(self):
         before = self.deploy_tags("A")
         self.edit_file("a.json", lambda wf: node(wf, "Set")["parameters"].update(note="not committed"))

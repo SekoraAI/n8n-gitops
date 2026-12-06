@@ -42,7 +42,7 @@ docker run -d --rm --name n8n-smoke -p 127.0.0.1:5678:5678 \
 curl -s -c jar -X POST http://127.0.0.1:5678/rest/owner/setup -H 'Content-Type: application/json' \
   -d '{"email":"owner@example.com","firstName":"Smoke","lastName":"Test","password":"SmokeTest123!"}'
 curl -s -b jar -X POST http://127.0.0.1:5678/rest/api-keys -H 'Content-Type: application/json' \
-  -d '{"label":"ci","expiresAt":null,"scopes":["workflow:create","workflow:read","workflow:update","workflow:delete","workflow:list","workflow:activate","workflow:deactivate","tag:list","tag:create","tag:delete","workflowTags:update"]}'
+  -d '{"label":"ci","expiresAt":null,"scopes":["workflow:create","workflow:read","workflow:update","workflow:delete","workflow:list","workflow:activate","workflow:deactivate","tag:list","tag:create","tag:update","tag:delete","workflowTags:update"]}'
 #    Older versions: omit "scopes". Newer versions return the key in "rawApiKey".
 
 export N8N_URL=http://127.0.0.1:5678 N8N_API_KEY=<key>
@@ -73,7 +73,7 @@ Development happens on GitHub: https://github.com/SekoraAI/n8n-gitops
 
 - Add or update tests for behavior changes.
 - Keep `docs/` in sync with new variables or flags.
-- If you change `.gitlab-ci.yml`, check it with GitLab's CI lint
+- If you change `.gitlab-ci.yml` or `.gitlab/n8n-base.yml`, check it with GitLab's CI lint
   (*Build → Pipeline editor → Validate* in any GitLab project).
 - If you change `.github/workflows/n8n.yml`, run
   [actionlint](https://github.com/rhysd/actionlint) on it, and keep the jobs in

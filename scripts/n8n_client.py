@@ -416,6 +416,9 @@ class N8nClient:
     def create_tag(self, name: str) -> Dict[str, Any]:
         return self.request("POST", "/tags", body={"name": name})
 
+    def rename_tag(self, tag_id: str, name: str) -> Any:
+        return self.request("PUT", f"/tags/{_q(tag_id)}", body={"name": name})
+
     def delete_tag(self, tag_id: str) -> Any:
         return self.request("DELETE", f"/tags/{_q(tag_id)}")
 

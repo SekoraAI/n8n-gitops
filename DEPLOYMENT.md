@@ -20,9 +20,10 @@ in the [README](README.md) and [docs/getting-started.md](docs/getting-started.md
   | Something else | Someone changed it in n8n | **That workflow is skipped** |
   | A change the file already includes | It was brought into Git already | Deployed |
 
-- **One drifted workflow doesn't hold up the others.** The deploy skips it,
-  deploys every other workflow, then ends as failed (exit code 3) with a report:
-  which workflow, when n8n last saved it, what changed, and what to do.
+- **One drifted workflow doesn't hold up the others.** Every workflow gets its
+  own job. The job of a workflow that was changed in n8n fails (exit code 3)
+  with a report: which workflow, when n8n last saved it, what changed, and what
+  to do. The other workflows are deployed in their own jobs.
 - **Changes made in n8n come into Git through their own merge request.** The
   `import` job merges only what was changed in n8n into the files on the default
   branch. Changes already in Git stay, even ones not deployed yet. It merges per
@@ -36,6 +37,43 @@ in the [README](README.md) and [docs/getting-started.md](docs/getting-started.md
 Exit codes of `deploy_n8n.py`: `0` done, `1` error, `2` drift found
 (`--check-drift`), `3` one or more workflows were not deployed, to protect
 changes made in n8n.
+
+## One job per workflow
+
+`plan` and `deploy` each begin with a `prepare` job. It does a dry run against
+n8n, prints a table of the workflows involved, and creates one job for each:
+
+```
+Jobs for this deploy:
+  WORKFLOW        ACTION  STATUS
+  Order sync      update  ready
+  Invoice export  update  changed directly in n8n: its job fails and nothing is overwritten
+```
+
+- **Merge requests:** one `plan: <workflow>` job for each workflow the merge
+  request changes. You see at a glance which workflows are fine to merge.
+- **Default branch:** one `deploy: <workflow>` job for each workflow that needs
+  deploying, run one after the other. Workflows that are already up to date get
+  no job.
+- On GitLab the jobs are in a child pipeline (click the `plan` or `deploy` job,
+  or expand *Downstream* in the pipeline view). On GitHub they are listed under
+  the run, and `plan` / `deploy` are the single overall results to use as
+  required checks.
+
+One job covers everything, as in earlier versions, when:
+
+- there is nothing to do, or no plan key is set;
+- more workflows are involved than `N8N_MAX_WORKFLOW_JOBS` (default `20`; set
+  `0` to always use one job);
+- `N8N_DRIFT_MODE=stop` is set.
+
+**Deploying by hand (GitLab).** Set the CI/CD variable `N8N_DEPLOY_WHEN=manual`.
+The deploy jobs then wait for you to press ▶: one per workflow, plus
+`deploy: all N workflows without conflicts`, which deploys every workflow that
+was not changed in n8n in one go. Jobs you don't press stay undeployed until
+the next deploy. On GitHub, add *Required reviewers* to the environment
+instead: each workflow's job then waits for approval, and several can be
+approved at once.
 
 ## Happy path
 
@@ -61,8 +99,8 @@ changes made in n8n.
    + node 'Wait' added (n8n-nodes-base.wait)
    + connection HTTP Request → Wait
    ```
-4. Merge. `deploy` applies the change. The job log ends with a summary
-   (`updated`, `unchanged`, ...).
+4. Merge. `deploy` applies the change in a job named after the workflow. The
+   job log ends with a summary (`updated`, `unchanged`, ...).
 
 ### Change a workflow in the n8n UI (on purpose)
 
@@ -71,7 +109,8 @@ as it goes through Git:
 
 1. Make the change in n8n and save it.
 2. Run the `import` job:
-   - GitLab: *Build → Pipelines → Run pipeline* on the default branch, then ▶ on `import`.
+   - GitLab: *Build → Pipelines*, press ▶ on `import` in the newest pipeline of the
+     default branch (or *Run pipeline* to start one).
    - GitHub: *Actions → n8n → Run workflow*, job `import`.
 
    It opens a merge request with just that change, described in plain terms.
@@ -92,9 +131,11 @@ each environment.
   tries to deploy.
 - Set `GITLAB_API_TOKEN` (GitLab) or allow Actions to open pull requests
   (GitHub), so `import` opens the merge request for you.
-- On n8n versions with API key scopes, give the deploy key the tag scopes
-  (`tag:list`, `tag:create`, `tag:delete`, `workflowTags:update`) so it can
-  record the deployed commit.
+- Let the deploy key create tags and set the tags of a workflow, so it can
+  record the deployed commit. On n8n versions with API key scopes: `tag:list`,
+  `tag:create`, `tag:update`, `tag:delete`, `workflowTags:update`. Check the
+  first deploy's log: if the key isn't allowed to (seen with the key of a
+  non-owner user), the deploy says so and falls back to Git history.
 
 ### Workflows that people edit in n8n a lot
 
@@ -115,9 +156,9 @@ Every scenario below is covered by a test in `tests/test_drift.py`.
 
 *Someone fixed workflow A in n8n. Later a change to workflow B is merged.*
 
-**What you see:** B is deployed. A is skipped, and the `deploy` job fails with
-`1 workflow(s) not deployed: they were changed directly in n8n`. The log (and
-on GitHub, the run summary) shows:
+**What you see:** the job `deploy: B` passes and B is deployed. The job
+`deploy: A` fails with `1 workflow(s) not deployed: they were changed directly
+in n8n`, and A is left alone. Its log (and on GitHub, the run summary) shows:
 
 ```
 ### 'Order sync' (workflows/order-sync.json, n8n id 42, last saved in n8n 2026-12-04 21:13 UTC)
@@ -257,13 +298,13 @@ protection off.
 *A merge changes a parent workflow and its sub-workflow together. The
 sub-workflow was changed in n8n.*
 
-**What you see:** by default the parent is deployed and the sub-workflow is
-skipped, so the change is live only in part until the import is merged.
+**What you see:** by default the parent's job deploys it and the sub-workflow's
+job fails, so the change is live only in part until the import is merged.
 
 **Resolve:** import and merge as in scenario 1; the next deploy completes the
 change. If a half-applied change is not acceptable for your workflows, set
-`N8N_DRIFT_MODE=stop`: any drift then stops the whole deploy and nothing is
-written.
+`N8N_DRIFT_MODE=stop`: one job then deploys everything, and any drift stops the
+whole deploy before anything is written.
 
 ### 9. A new workflow was created in n8n
 
@@ -302,8 +343,9 @@ that has git. Running the scripts from a folder that is not a Git checkout at
 all skips the check with a warning.
 
 **`could not record the deployed commit as an n8n tag`**: the deploy worked.
-The API key lacks the tag scopes (see "Recommended settings"). Without the tag,
-the check compares n8n with the file's Git history instead. That still
+The API key may not create tags or set a workflow's tags (see "Recommended
+settings"). No tag is left behind. Without the tag, the check compares n8n with
+the file's Git history instead. That still
 protects changes made in n8n, but it can report a conflict that isn't real
 when the same value was changed more than once.
 
@@ -313,9 +355,12 @@ when the same value was changed more than once.
 |---|---|
 | `N8N_DRIFT_MODE` | `skip` (default): skip workflows changed in n8n, deploy the rest. `stop`: deploy nothing when any workflow has drift. |
 | `N8N_OVERWRITE_DRIFT=true` | Deploy even if it overwrites changes made in n8n. One-off use only. |
+| `N8N_MAX_WORKFLOW_JOBS` | Most workflows that get a job of their own (default `20`). Above it, or with `0`, one job covers everything. |
+| `N8N_DEPLOY_WHEN=manual` | GitLab: deploy jobs wait for ▶, with one extra job for every workflow without a conflict. |
+| `ci_jobs.py plan` / `deploy` | What the `prepare` jobs run. Does a dry run and writes the per-workflow jobs (GitLab: a child pipeline file; GitHub: a job matrix). |
 | `export_n8n.py --merge` | What `import` runs. Merges changes made in n8n into the repo files, keeping the repo's changes. `--report FILE` also writes the Markdown report. |
 | `deploy_n8n.py --dry-run --changed-since REF` | What `plan` runs. Prints what the branch changes compared with `REF`. Exits 3 when a workflow the branch changes was changed in n8n. |
-| `deploy_n8n.py --only FILE …` | Plan or deploy only these workflow files. |
+| `deploy_n8n.py --only FILE …` | Plan or deploy only these workflow files. The per-workflow jobs pass theirs in `N8N_ONLY`. |
 | `deploy_n8n.py --check-drift` | What the drift check runs. Exits 2 when n8n and the repo differ, and explains changes made in n8n. |
 | `gitops:<commit>` tag in n8n | Written by the deploy: the commit each workflow was deployed from. Leave it alone. It is never written to repo files. |
 | `_n8n_gitops.merged_n8n_version` | Written by `--merge`: the n8n version this file was merged with. |

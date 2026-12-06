@@ -397,7 +397,7 @@ def record_deployed_commit(
         return tags, [t for t in tags if str(t.get("name", "")).startswith(DEPLOY_TAG_PREFIX)]
 
     by_id = {str(wf.get("id")): wf for wf in instance}
-    todo = []  # (workflow id, ids of its other tags)
+    todo = []  # (workflow id, ids of its other tags, ids of its deploy tags)
     replaced = set()  # deploy tag ids taken off a workflow in this run
     for a in plan.actions:
         if a.kind == "skip" or a.failed or not a.result or not a.target_id:
@@ -412,28 +412,55 @@ def record_deployed_commit(
         # Leave a tag alone when it already points at this file content.
         if a.kind == "unchanged" and len(names) == 1 and history.file_at(names[0][len(DEPLOY_TAG_PREFIX):], a.path) == raw:
             continue
-        todo.append((str(a.target_id), [str(t["id"]) for t in tags if t not in mine]))
+        todo.append((str(a.target_id), [str(t["id"]) for t in tags if t not in mine], [str(t["id"]) for t in mine]))
         replaced.update(str(t["id"]) for t in mine)
     if not todo:
         return
-    retagged = {wf_id for wf_id, _ in todo}
+    retagged = {wf_id for wf_id, _, _ in todo}
     still_used = {
         str(t["id"]) for wf in instance if str(wf.get("id")) not in retagged for t in deploy_tags(wf)[1]
     }
+    free = sorted(replaced - still_used)  # deploy tags that no workflow carries after this run
     try:
+        # Writing a workflow's current tags back changes nothing. It shows whether
+        # this key may set workflow tags at all, before any tag is created.
+        first_id, first_other, first_mine = todo[0]
+        client.set_workflow_tags(first_id, first_other + first_mine)
         tag_id = next((str(t["id"]) for t in client.list_tags() if t.get("name") == name), None)
+        if tag_id is None and free:
+            # Rename a tag that is no longer needed, so tags don't pile up in n8n
+            # (not every key may delete tags).
+            try:
+                client.rename_tag(free[0], name)
+                tag_id = free[0]
+            except N8nApiError:
+                pass
         if tag_id is None:
             tag_id = str(client.create_tag(name)["id"])
-        for wf_id, other_ids in todo:
+        for wf_id, other_ids, _ in todo:
             client.set_workflow_tags(wf_id, other_ids + [tag_id])
-        for old in replaced - still_used - {tag_id}:
-            client.delete_tag(old)  # no workflow carries it any more
     except (N8nApiError, KeyError, TypeError) as exc:
         warn(
             f"could not record the deployed commit as an n8n tag ({exc}). The deploy itself is fine. Without the "
             "tag, the drift check compares with Git history instead, which can report conflicts that aren't real. "
-            "On n8n versions with API key scopes, add tag:list, tag:create, tag:delete and workflowTags:update."
+            "The API key needs to be allowed to create tags and to set the tags of a workflow (on n8n versions "
+            "with API key scopes: tag:list, tag:create, tag:update, tag:delete and workflowTags:update)."
         )
+        stale = sum(1 for _, _, mine in todo if mine)
+        if stale:
+            warn(
+                f"{stale} deployed workflow(s) still carry an older \"{DEPLOY_TAG_PREFIX}...\" tag. Remove that tag from "
+                "them in n8n, or the next deploy will report them as changed directly in n8n."
+            )
+        return
+    for old in free:
+        if old == tag_id:
+            continue
+        try:
+            client.delete_tag(old)
+        except N8nApiError as exc:
+            warn(f"could not delete the unused n8n tag with id {old} ({exc}). It can be deleted by hand in n8n.")
+            break
 
 
 def branch_changes(history: GitHistory, ref: str, files: List[Any], settings: Settings):

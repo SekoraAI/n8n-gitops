@@ -68,8 +68,20 @@ Run `import`, merge its merge request, then update your branch from the default
 branch. See [DEPLOYMENT.md](../DEPLOYMENT.md#2-fix-in-n8n-while-a-merge-request-for-the-same-workflow-is-open).
 
 **`could not record the deployed commit as an n8n tag`**
-The deploy worked. The API key lacks the tag scopes: add `tag:list`,
-`tag:create`, `tag:delete` and `workflowTags:update`.
+The deploy worked. The API key may not create tags or set a workflow's tags.
+On n8n versions with API key scopes, add `tag:list`, `tag:create`,
+`tag:update`, `tag:delete` and `workflowTags:update`. If the key belongs to a
+non-owner user and n8n doesn't offer those, nothing else is needed: the check
+uses Git history instead. See
+[DEPLOYMENT.md](../DEPLOYMENT.md#12-the-check-cant-read-git-history-or-cant-write-the-tag).
+
+**The `plan` or `deploy` job failed, but its log is empty**
+They start a child pipeline with one job per workflow. Click the job (or expand
+*Downstream* in the pipeline view) and open the failed workflow's job.
+
+**`plan` or `deploy` fails with `downstream pipeline can not be created`**
+The generated jobs include `.gitlab/n8n-base.yml`. Make sure that file is in
+your copy, next to `.gitlab-ci.yml`.
 
 **`cannot read Git history to protect changes made directly in n8n`**
 The job image has no git, or the checkout is shallow. See

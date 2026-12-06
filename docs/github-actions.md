@@ -22,7 +22,7 @@ in `.github/workflows/n8n.yml`.
 Protect the default branch (*Settings → Rules → Rulesets*, or *Branches*):
 require a pull request, and require the `validate` check.
 
-You can delete `.gitlab-ci.yml` from your copy. You can also delete
+You can delete `.gitlab-ci.yml` and `.gitlab/` from your copy. You can also delete
 `.github/workflows/test.yml`: it tests this template on several Python versions,
 and `validate` already runs the same checks.
 
@@ -69,7 +69,11 @@ Pull requests from forks never get secrets, so `plan` skips there.
   opened if anything changed.
 - **Deploy:** merge to the default branch. `deploy` runs when `workflows/`,
   `scripts/` or `.github/workflows/n8n.yml` changed. You can also run it by hand
-  with job `deploy`.
+  with job `deploy`. Each workflow that needs deploying gets its own job
+  (`deploy: <workflow name>`), and pull requests get one `plan: <workflow name>`
+  job per changed workflow. For branch protection, require the checks `validate`
+  and `plan`: their names stay the same. See
+  [DEPLOYMENT.md](../DEPLOYMENT.md#one-job-per-workflow).
 - **Drift check:** *Run workflow*, job `drift`. It fails when the instance
   differs from the repo, and explains changes made directly in n8n.
 - **Overwrite changes made in n8n:** *Run workflow*, job `deploy`, tick
@@ -128,6 +132,8 @@ on it with a pull request.
 | Import result | Merge request (with `GITLAB_API_TOKEN`) | Pull request (built-in token, or `N8N_IMPORT_TOKEN`) |
 | Run a job by hand | *Run pipeline*, then ▶ on the job | *Run workflow*, choose the job |
 | Schedules | Pipeline schedule with `N8N_JOB` | `schedule:` in the workflow file, with `N8N_SCHEDULE_JOB` |
-| Private n8n | Runner tags in `.gitlab-ci.yml` | `N8N_RUNNER` variable |
+| Private n8n | Runner tags in `.gitlab/n8n-base.yml` | `N8N_RUNNER` variable |
+| One job per workflow | Child pipeline | Job matrix |
+| Deploy by hand, workflow by workflow | `N8N_DEPLOY_WHEN=manual` | Required reviewers on the environment |
 | Export artifact visible to | Developers and above | Everyone with read access to the repository |
 | Multiple environments | Environment-scoped variables | Set `N8N_ENVIRONMENT_NAME` to use another environment's secrets; for dev + prod at once, copy the `deploy` job |
