@@ -66,6 +66,9 @@ default:
 
 validate:
   stage: validate
+  # The tests build small Git repositories to exercise the drift guard.
+  before_script:
+    - command -v git >/dev/null || apk add --no-cache git >/dev/null
   script:
     - python3 scripts/validate_workflows.py
     - python3 -m unittest discover -s tests
