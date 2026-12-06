@@ -22,6 +22,8 @@ jobs:
       matrix:
         python: ["3.9", "3.13"]
     steps:
+      # git is needed by the drift tests (they build throwaway repositories).
+      - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git >/dev/null
       - uses: actions/checkout@v4
       - name: Validate example workflows
         run: python3 scripts/validate_workflows.py examples

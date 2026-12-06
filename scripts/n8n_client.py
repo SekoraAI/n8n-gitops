@@ -57,6 +57,12 @@ KNOWN_SETTINGS_KEYS = (
     "availableInMCP",
 )
 
+# After a deploy, each workflow gets one n8n tag "gitops:<commit>" recording the
+# commit it was deployed from. The drift guard uses it to know exactly which
+# version someone edited. These tags never go into repo files.
+DEPLOY_TAG_PREFIX = "gitops:"
+DRIFT_MODES = ("skip", "stop")
+
 MATCH_MODES = ("name", "id")
 ACTIVATE_MODES = ("respect-file", "always", "never", "ignore")
 PRUNE_MODES = ("archive", "delete")
@@ -199,6 +205,7 @@ class Settings:
     credential_map: str = ""
     secret_allowlist: str = ".n8n-gitops-allowlist"
     dry_run: bool = False
+    drift_mode: str = "skip"
 
     @classmethod
     def from_env(cls, environ: Optional[Mapping[str, str]] = None) -> "Settings":
@@ -213,6 +220,7 @@ class Settings:
             credential_map=env_str("N8N_CREDENTIAL_MAP", "", environ),
             secret_allowlist=env_str("N8N_SECRET_ALLOWLIST", ".n8n-gitops-allowlist", environ),
             dry_run=env_bool("N8N_DRY_RUN", False, environ),
+            drift_mode=env_choice("N8N_DRIFT_MODE", "skip", DRIFT_MODES, environ),
         )
 
 
@@ -388,6 +396,36 @@ class N8nClient:
     def delete_workflow(self, workflow_id: str) -> Any:
         return self.request("DELETE", f"/workflows/{_q(workflow_id)}")
 
+    # -- tags ---------------------------------------------------------------
+
+    def list_tags(self) -> List[Dict[str, Any]]:
+        results: List[Dict[str, Any]] = []
+        cursor = None
+        seen = set()
+        while True:
+            query: Dict[str, Any] = {"limit": self.page_size}
+            if cursor:
+                query["cursor"] = cursor
+            page = self.request("GET", "/tags", query=query) or {}
+            results.extend(page.get("data") or [])
+            cursor = page.get("nextCursor")
+            if not cursor or cursor in seen:
+                return results
+            seen.add(cursor)
+
+    def create_tag(self, name: str) -> Dict[str, Any]:
+        return self.request("POST", "/tags", body={"name": name})
+
+    def rename_tag(self, tag_id: str, name: str) -> Any:
+        return self.request("PUT", f"/tags/{_q(tag_id)}", body={"name": name})
+
+    def delete_tag(self, tag_id: str) -> Any:
+        return self.request("DELETE", f"/tags/{_q(tag_id)}")
+
+    def set_workflow_tags(self, workflow_id: str, tag_ids: Iterable[str]) -> Any:
+        """Replace all tags of a workflow. Does not create a new workflow version."""
+        return self.request("PUT", f"/workflows/{_q(workflow_id)}/tags", body=[{"id": str(t)} for t in tag_ids])
+
     def get_server_version(self) -> Optional[str]:
         """Best effort: n8n's public API has no version endpoint, so read the
         unauthenticated UI settings endpoint. The API key is not sent."""
@@ -415,7 +453,7 @@ def is_archived(wf: Mapping[str, Any]) -> bool:
 # --------------------------------------------------------------------------- #
 
 
-def tag_names(wf: Mapping[str, Any]) -> List[str]:
+def _all_tag_names(wf: Mapping[str, Any]) -> List[str]:
     names = []
     for tag in wf.get("tags") or []:
         if isinstance(tag, dict):
@@ -424,6 +462,17 @@ def tag_names(wf: Mapping[str, Any]) -> List[str]:
         elif isinstance(tag, str):
             names.append(tag)
     return sorted(set(names))
+
+
+def tag_names(wf: Mapping[str, Any]) -> List[str]:
+    """The workflow's own tags, without the deploy bookkeeping tag."""
+    return [n for n in _all_tag_names(wf) if not n.startswith(DEPLOY_TAG_PREFIX)]
+
+
+def deployed_commit(wf: Mapping[str, Any]) -> Optional[str]:
+    """The commit recorded on an instance workflow by the last deploy, if exactly one is."""
+    commits = [n[len(DEPLOY_TAG_PREFIX):] for n in _all_tag_names(wf) if n.startswith(DEPLOY_TAG_PREFIX)]
+    return commits[0] if len(commits) == 1 and commits[0] else None
 
 
 def to_repo_format(wf: Mapping[str, Any], keep_meta: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:

@@ -5,16 +5,24 @@ Reads N8N_SOURCE_URL / N8N_SOURCE_API_KEY (falling back to N8N_URL / N8N_API_KEY
 writes one normalized JSON file per workflow, and prints a summary.
 
 Usage:
-  python3 scripts/export_n8n.py [--output-dir DIR] [--dry-run] [--prune-stale]
+  python3 scripts/export_n8n.py [--output-dir DIR] [--dry-run] [--prune-stale] [--merge]
 
   --dry-run      show what would change; write nothing
   --prune-stale  delete repo files whose workflow (by _n8n_gitops.id) no longer
                  exists on the source instance. Files without an id are never deleted.
+  --merge        don't overwrite repo files with the n8n version. Instead, merge
+                 only what was changed directly in n8n into them, keeping the
+                 repo's own changes (including ones not deployed yet). Needs the
+                 files to be in a Git checkout. Conflicts keep the repo's value
+                 and are listed. Use it on a feature branch, or on the default
+                 branch after a deploy stopped because of changes made in n8n.
+  --report FILE  with --merge, also write the Markdown report to FILE
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections import Counter
 from pathlib import Path
@@ -42,6 +50,9 @@ from n8n_client import (  # noqa: E402
     workflow_meta,
 )
 from validate_workflows import Allowlist, scan_secrets  # noqa: E402
+from drift import inspect, render_report  # noqa: E402
+from git_history import GitHistory, GitUnavailable  # noqa: E402
+from n8n_client import env_str, load_credential_map  # noqa: E402
 
 
 def assign_filenames(workflows: List[Dict[str, Any]]) -> List[Tuple[Dict[str, Any], str]]:
@@ -75,6 +86,8 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
     parser.add_argument("--output-dir", help="directory to write to (default: $WORKFLOWS_DIR)")
     parser.add_argument("--dry-run", action="store_true", help="show changes without writing files")
     parser.add_argument("--prune-stale", action="store_true", help="delete files for workflows gone from the source")
+    parser.add_argument("--merge", action="store_true", help="merge changes made in n8n into the repo files")
+    parser.add_argument("--report", help="with --merge: write the Markdown report to this file")
     args = parser.parse_args(argv)
 
     try:
@@ -89,7 +102,24 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
     out_dir = Path(args.output_dir) if args.output_dir else settings.workflows_dir
     client = N8nClient(conn)
 
-    log(f"Exporting from {conn.url}" + (" (dry run)" if dry_run else ""))
+    history = None
+    cmap = None
+    if args.merge:
+        try:
+            history = GitHistory(out_dir if out_dir.is_dir() else Path.cwd())
+        except GitUnavailable as exc:
+            error(f"--merge needs the workflow files in a Git checkout with git installed: {exc}")
+            return 1
+        # Repo files hold the repo's credential references. When reading back from
+        # the deploy target (no separate source), compare in the target's terms.
+        if settings.credential_map and not env_str("N8N_SOURCE_URL", "", environ):
+            try:
+                cmap = load_credential_map(settings.credential_map)
+            except ConfigError as exc:
+                error(str(exc))
+                return 1
+
+    log(f"Exporting from {conn.url}" + (" (dry run)" if dry_run else "") + (" (merge)" if args.merge else ""))
     version = client.get_server_version()
     if version:
         log(f"n8n version: {version}")
@@ -111,6 +141,7 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
         return 1
 
     selected: List[Dict[str, Any]] = []
+    live_by_id: Dict[str, Dict[str, Any]] = {}
     skipped = 0
     for summary in summaries:
         name = summary.get("name", "")
@@ -128,6 +159,7 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
             error(str(exc))
             return 1
         selected.append(to_repo_format(full, existing_meta.get(str(full.get("id")))))
+        live_by_id[str(full.get("id"))] = full
 
     name_counts = Counter(wf["name"] for wf in selected)
     for name, count in name_counts.items():
@@ -137,7 +169,8 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
                 "validation fails on duplicate names when matching by name."
             )
 
-    exported = unchanged = renamed = 0
+    exported = unchanged = renamed = kept = 0
+    edits = []
     written_ids = set()
     allowlist = Allowlist.load(Path(settings.secret_allowlist))
     secret_files = []
@@ -149,6 +182,24 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
         wf_id = str(workflow_meta(wf).get("id", ""))
         written_ids.add(wf_id)
         old_path = existing_by_id.get(wf_id)
+        if history is not None and (old_path or target.is_file()):
+            # Merge mode: the repo file stays where it is and keeps its own changes.
+            path = old_path or target
+            ours = json.loads(path.read_text(encoding="utf-8"))
+            edit = inspect(path, ours, live_by_id[wf_id], history, cmap, settings.activate == "respect-file")
+            if edit is None:
+                kept += 1
+                continue
+            edits.append(edit)
+            text = dump_workflow(edit.merged)
+            log(f"  merge: {path}" + (f" ({len(edit.conflicts)} conflict(s))" if edit.conflicts else ""))
+            exported += 1
+            if not dry_run:
+                path.write_text(text, encoding="utf-8")
+            findings = [f for f in scan_secrets(edit.merged) if not allowlist.allows(f, workflow_meta(edit.merged).get("allow_secrets") or [])]
+            if findings:
+                secret_files.append((path, findings))
+            continue
         if old_path and old_path.resolve() != target.resolve():
             log(f"  rename: {old_path} -> {target}")
             renamed += 1
@@ -188,6 +239,18 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
             f"{len(secret_files)} exported file(s) contain possible secrets. Review them before committing; "
             "validation will fail until they are removed or allowlisted."
         )
+
+    if edits:
+        report = render_report(edits, "sync")
+        log("")
+        for line in report.splitlines():
+            log(line)
+        if args.report:
+            Path(args.report).write_text(report + "\n", encoding="utf-8")
+    elif args.merge:
+        log("No changes made directly in n8n are missing from the repo files.")
+    if args.merge and kept:
+        log(f"  {kept} file(s) kept as they are: n8n runs a version that is already in Git.")
 
     log(
         f"Summary: {exported} exported, {unchanged} unchanged, {renamed} renamed, {skipped} skipped, "

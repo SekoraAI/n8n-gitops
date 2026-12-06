@@ -14,7 +14,10 @@ Without a token it does nothing and exits 0: the CI job then keeps the exported
 files as a job artifact.
 
 Usage:
-  python3 scripts/open_import_mr.py --before DIR --after DIR
+  python3 scripts/open_import_mr.py --before DIR --after DIR [--description-file FILE]
+
+  --description-file  Markdown appended to the description, for example the
+                      report written by ``export_n8n.py --merge --report FILE``
 
 GitLab variables: GITLAB_API_TOKEN (project access token with the ``api`` scope
 and the Developer role or higher), plus the predefined CI_API_V4_URL,
@@ -118,7 +121,7 @@ class GitHubClient:
         return _http_json("GitHub", method, url, path, headers, body, self.timeout)
 
 
-def build_description(actions: List[Dict[str, Any]]) -> str:
+def build_description(actions: List[Dict[str, Any]], extra: str = "") -> str:
     """Markdown body shared by GitLab merge requests and GitHub pull requests."""
     counts = {k: sum(1 for a in actions if a["action"] == k) for k in ("create", "update", "delete")}
     lines = [
@@ -133,10 +136,12 @@ def build_description(actions: List[Dict[str, Any]]) -> str:
         "Files:",
     ]
     lines += [f"- `{a['action']}` {a['file_path']}" for a in actions]
+    if extra.strip():
+        lines += ["", extra.strip()]
     return "\n".join(lines)
 
 
-def open_gitlab(client: Any, actions: List[Dict[str, Any]], branch: str, target: str, title: str) -> str:
+def open_gitlab(client: Any, actions: List[Dict[str, Any]], branch: str, target: str, title: str, extra: str = "") -> str:
     client.request(
         "POST",
         "/repository/commits",
@@ -150,7 +155,7 @@ def open_gitlab(client: Any, actions: List[Dict[str, Any]], branch: str, target:
             "source_branch": branch,
             "target_branch": target,
             "title": title,
-            "description": build_description(actions),
+            "description": build_description(actions, extra),
             "remove_source_branch": True,
         },
     ) or {}
@@ -170,7 +175,9 @@ def github_tree(actions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return tree
 
 
-def open_github(client: Any, actions: List[Dict[str, Any]], branch: str, target: str, title: str, server_url: str, repository: str) -> str:
+def open_github(
+    client: Any, actions: List[Dict[str, Any]], branch: str, target: str, title: str, server_url: str, repository: str, extra: str = ""
+) -> str:
     quoted = urllib.parse.quote(target, safe="")
     base_sha = client.request("GET", f"/git/ref/heads/{quoted}")["object"]["sha"]
     base_tree = client.request("GET", f"/git/commits/{base_sha}")["tree"]["sha"]
@@ -182,7 +189,7 @@ def open_github(client: Any, actions: List[Dict[str, Any]], branch: str, target:
         pr = client.request(
             "POST",
             "/pulls",
-            {"title": title, "head": branch, "base": target, "body": build_description(actions)},
+            {"title": title, "head": branch, "base": target, "body": build_description(actions, extra)},
         ) or {}
     except RuntimeError as exc:
         compare = f"{server_url.rstrip('/')}/{repository}/compare/{target}...{branch}?expand=1"
@@ -202,7 +209,11 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
     parser.add_argument("--before", required=True, help="copy of WORKFLOWS_DIR from before the export")
     parser.add_argument("--after", required=True, help="WORKFLOWS_DIR after the export")
     parser.add_argument("--repo-dir", help="path of WORKFLOWS_DIR inside the repo (default: $WORKFLOWS_DIR)")
+    parser.add_argument("--description-file", help="Markdown to append to the description (ignored if missing)")
     args = parser.parse_args(argv)
+    extra = ""
+    if args.description_file and Path(args.description_file).is_file():
+        extra = Path(args.description_file).read_text(encoding="utf-8")
 
     github = env_str("GITHUB_ACTIONS", "", environ).lower() == "true"
     token_name = "GITHUB_TOKEN" if github else "GITLAB_API_TOKEN"
@@ -243,9 +254,9 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Mapping[str, str]] 
     title = f"Import n8n workflows ({stamp} UTC)"
     try:
         if github:
-            message = open_github(client, actions, branch, target, title, server_url, repository)
+            message = open_github(client, actions, branch, target, title, server_url, repository, extra)
         else:
-            message = open_gitlab(client, actions, branch, target, title)
+            message = open_gitlab(client, actions, branch, target, title, extra)
     except RuntimeError as exc:
         error(str(exc))
         return 1

@@ -2,8 +2,10 @@
 #
 # Jobs
 #   validate     every pipeline           offline validation + secret scan + unit tests
-#   plan         merge requests           dry-run against n8n (needs N8N_PLAN_API_KEY; skips cleanly without it)
-#   deploy       default branch pushes    deploy workflows/ to n8n (when workflows/ or scripts/ changed)
+#   plan         merge requests           dry-run against n8n, one job per changed workflow
+#                                         (needs N8N_PLAN_API_KEY; skips cleanly without it)
+#   deploy       default branch pushes    deploy workflows/ to n8n, one job per workflow
+#                                         (when workflows/ or scripts/ changed)
 #   import       manual / web / schedule  export n8n -> MR (with GITLAB_API_TOKEN) or job artifact
 #   prune        manual, N8N_PRUNE=true   archive/delete instance workflows that are not in the repo
 #   drift-check  web / schedule           exit 2 (job fails) when the instance differs from the repo
@@ -15,6 +17,7 @@
 # Settings > CI/CD > Variables > Minimum role to use pipeline variables).
 #
 # All configuration comes from CI/CD variables. Nothing secret belongs in this file.
+# Image, runner tags and shared job settings: .gitlab/n8n-base.yml.
 
 workflow:
   rules:
@@ -30,50 +33,59 @@ stages:
   - deploy
   - import
 
-variables:
-  WORKFLOWS_DIR: workflows
-  PYTHONDONTWRITEBYTECODE: "1"
-  PYTHONUNBUFFERED: "1"
-
-default:
-  image: python:3.13-alpine
-  interruptible: true
-  # Self-hosted runner that can reach a private n8n? GitLab cannot read runner
-  # tags from variables, so uncomment and set the tag(s) of your runner here.
-  # See docs/self-hosted-runner.md.
-  # tags:
-  #   - n8n-runner
-
-# Jobs that talk to n8n with the protected N8N_API_KEY. Protected variables are
-# only available on protected branches, which is what keeps them away from
-# feature branches and fork merge requests.
-.n8n-protected:
-  interruptible: false
-  environment:
-    name: $N8N_ENVIRONMENT_NAME
-  variables:
-    N8N_ENVIRONMENT_NAME: production
+include:
+  - local: .gitlab/n8n-base.yml
 
 validate:
   stage: validate
+  # The tests build small Git repositories to exercise the drift guard.
+  before_script:
+    - command -v git >/dev/null || apk add --no-cache git >/dev/null
   script:
     - python3 scripts/validate_workflows.py
     - python3 -m unittest discover -s tests
 
-plan:
+# Merge requests: `plan:prepare` does a dry run against n8n and writes one job per
+# workflow the merge request changes; `plan` runs them as a child pipeline. It
+# shows what the merge request changes, in plain terms. A job fails (exit 3) when
+# its workflow was also changed directly in n8n; drift in other workflows is
+# only a note. See DEPLOYMENT.md.
+plan:prepare:
+  extends: .git-history
   stage: plan
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   # Uses N8N_PLAN_API_KEY (masked, NOT protected) so merge request pipelines can
   # read it. Anyone who can push a branch can read this key: give it to a
-  # dedicated low-privilege n8n user. Without it the job prints "Skipped" and passes.
+  # dedicated low-privilege n8n user. Without it the jobs print "Skipped" and pass.
   script:
-    - python3 scripts/deploy_n8n.py --dry-run --target plan --skip-if-unconfigured
+    - python3 scripts/ci_jobs.py plan --changed-since "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --gitlab n8n-plan-jobs.yml
+  artifacts:
+    expire_in: 1 day
+    paths:
+      - n8n-plan-jobs.yml
 
-deploy:
-  extends: .n8n-protected
-  stage: deploy
-  resource_group: n8n-deploy
+plan:
+  stage: plan
+  needs: ["plan:prepare"]
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  trigger:
+    include:
+      - artifact: n8n-plan-jobs.yml
+        job: plan:prepare
+    strategy: depend
+
+# Default branch: `deploy:prepare` writes one job per workflow that needs
+# deploying; `deploy` runs them as a child pipeline, one after the other. A
+# workflow that was changed directly in n8n fails its own job and is not
+# overwritten; the other workflows are still deployed. See DEPLOYMENT.md.
+#   N8N_DEPLOY_WHEN=manual    the jobs wait for you to press play; one extra job
+#                             deploys every workflow without a conflict
+#   N8N_MAX_WORKFLOW_JOBS=0   one job for everything, as before (default: one job
+#                             per workflow, up to 20)
+#   N8N_DRIFT_MODE=stop       one job; deploys nothing when any workflow has drift
+.deploy-rules:
   rules:
     # Runs only once N8N_URL is configured, so a fresh copy of the template has a
     # green pipeline. If N8N_URL is set but N8N_API_KEY is not, the job fails loudly.
@@ -83,9 +95,34 @@ deploy:
         - workflows/**/*
         - scripts/**/*
         - .gitlab-ci.yml
+        - .gitlab/n8n-base.yml
     - if: $CI_PIPELINE_SOURCE =~ /^(web|schedule|api)$/ && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $N8N_JOB == "deploy"
+
+deploy:prepare:
+  extends: [.n8n-protected, .deploy-rules]
+  stage: deploy
+  environment:
+    name: $N8N_ENVIRONMENT_NAME
+    action: prepare
   script:
-    - python3 scripts/deploy_n8n.py
+    - python3 scripts/ci_jobs.py deploy --gitlab n8n-deploy-jobs.yml
+  artifacts:
+    expire_in: 1 day
+    paths:
+      - n8n-deploy-jobs.yml
+
+deploy:
+  extends: .deploy-rules
+  stage: deploy
+  needs: ["deploy:prepare"]
+  trigger:
+    include:
+      - artifact: n8n-deploy-jobs.yml
+        job: deploy:prepare
+    strategy: depend
+    # Passes N8N_OVERWRITE_DRIFT and other "Run pipeline" variables to the jobs.
+    forward:
+      pipeline_variables: true
 
 import:
   extends: .n8n-protected
@@ -98,11 +135,16 @@ import:
     - if: $CI_PIPELINE_SOURCE =~ /^(push|web|api)$/ && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       when: manual
       allow_failure: true
+  # No waiting for earlier jobs: after a deploy that skipped a workflow, press
+  # play here, in the same pipeline.
+  needs: []
   script:
     - mkdir -p "$WORKFLOWS_DIR"
     - rm -rf /tmp/workflows-before && cp -R "$WORKFLOWS_DIR" /tmp/workflows-before
-    - python3 scripts/export_n8n.py --prune-stale
-    - python3 scripts/open_import_mr.py --before /tmp/workflows-before --after "$WORKFLOWS_DIR"
+    # --merge: bring in only what was changed in n8n; changes already on the
+    # default branch (even if not deployed yet) are kept.
+    - python3 scripts/export_n8n.py --prune-stale --merge --report /tmp/n8n-import-report.md
+    - python3 scripts/open_import_mr.py --before /tmp/workflows-before --after "$WORKFLOWS_DIR" --description-file /tmp/n8n-import-report.md
   artifacts:
     name: n8n-workflows-$CI_PIPELINE_ID
     # Exported workflows can contain business data: only project members with the

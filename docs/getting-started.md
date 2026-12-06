@@ -34,7 +34,9 @@ In n8n, open *Settings → n8n API* and create a key. Recommendations:
 - Create a dedicated n8n user (for example `ci@example.com`) and create the key
   as that user, so CI activity is easy to tell apart in n8n.
 - On versions with scoped keys, grant: `workflow:list`, `workflow:read`,
-  `workflow:create`, `workflow:update`, `workflow:activate`, `workflow:deactivate`.
+  `workflow:create`, `workflow:update`, `workflow:activate`, `workflow:deactivate`,
+  and for the deploy's `gitops:<commit>` tag: `tag:list`, `tag:create`,
+  `tag:update`, `tag:delete`, `workflowTags:update`.
   Add `workflow:delete` only if you plan to prune.
 - Choose an expiry and put a reminder in your calendar to rotate the key.
 
@@ -115,9 +117,10 @@ Summary:
    configured) run.
 3. Merge. `deploy` applies the changes.
 
-Remember: **the repo is the source of truth.** A deploy overwrites edits made
-in the UI that were not imported first. Consider a nightly pipeline schedule
-with `N8N_JOB=drift` to catch them.
+Remember: **the repo is the source of truth.** If a workflow was changed in the
+UI and not imported, the deploy skips it instead of overwriting it, and explains
+what to do. A nightly pipeline schedule with `N8N_JOB=drift` tells you sooner.
+See [DEPLOYMENT.md](../DEPLOYMENT.md) for each scenario.
 
 ## Try it on a test instance first
 
