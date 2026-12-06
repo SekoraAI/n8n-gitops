@@ -58,7 +58,7 @@ pull requests from forks can't.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `WORKFLOWS_DIR` | `workflows` | Directory holding workflow JSON files (searched recursively). If you change it, also change the `changes:` paths of `deploy` in `.gitlab-ci.yml`, or `WORKFLOWS_DIR` in `.github/workflows/n8n.yml`. |
+| `WORKFLOWS_DIR` | `workflows` | Directory holding workflow JSON files (searched recursively). If you change it, also change the `changes:` paths of `.deploy-rules` in `.gitlab-ci.yml`, or `WORKFLOWS_DIR` in `.github/workflows/n8n.yml`. |
 | `N8N_MATCH_BY` | `name` | How repo files are matched to instance workflows: `name` or `id`. See [Matching](#matching). |
 | `N8N_ACTIVATE` | `respect-file` | `respect-file`: follow each file's `active`. `always`: activate everything (workflows that can't be activated get a warning, not a failure). `never`: make sure every deployed workflow is **inactive**. `ignore`: never change activation. |
 | `N8N_PRUNE` | `false` | Must be `true` before anything can be pruned. See [Pruning](#pruning). |
@@ -70,6 +70,10 @@ pull requests from forks can't.
 | `N8N_CA_BUNDLE` | empty | Path to a CA certificate file for self-signed or internal certificates. |
 | `N8N_INSECURE_TLS` | `false` | Skips TLS verification. Prints a loud warning. Prefer `N8N_CA_BUNDLE`. |
 | `N8N_HTTP_TIMEOUT` | `30` | Per-request timeout in seconds. |
+| `N8N_DRIFT_MODE` | `skip` | What a deploy does when workflows were changed directly in n8n. `skip`: leave those alone, deploy the rest, end with exit code 3. `stop`: deploy nothing. See [DEPLOYMENT.md](../DEPLOYMENT.md). |
+| `N8N_MAX_WORKFLOW_JOBS` | `20` | `plan` and `deploy` give each workflow its own job, up to this many. Above it, one job covers everything. `0`: always one job. See [DEPLOYMENT.md](../DEPLOYMENT.md#one-job-per-workflow). |
+| `N8N_DEPLOY_WHEN` | `auto` | GitLab only. `manual`: the deploy jobs wait for you to press ▶, and one extra job deploys every workflow without a conflict. On GitHub, use required reviewers on the environment. |
+| `N8N_OVERWRITE_DRIFT` | `false` | One-off: let a deploy overwrite workflows that were changed directly in n8n. Never set it permanently. See [DEPLOYMENT.md](../DEPLOYMENT.md#7-the-change-in-n8n-should-be-thrown-away). |
 | `N8N_DRY_RUN` | `false` | Forces every deploy to be a dry run (no writes to n8n), same as `deploy_n8n.py --dry-run`. Handy while testing a new project. Does not affect `import`/`export_n8n.py`, which never writes to n8n (use `export_n8n.py --dry-run` to preview without writing files). |
 
 ## Import job
@@ -120,9 +124,12 @@ trailing newline. Only these top-level keys are kept:
 ```
 
 - `_n8n_gitops` holds metadata for these scripts and is never sent to n8n.
-  `id` is the source workflow id; `allow_secrets` is the per-file secret allowlist.
+  `id` is the source workflow id; `allow_secrets` is the per-file secret allowlist;
+  `merged_n8n_version` is written by `export_n8n.py --merge` and records which
+  n8n version the file was merged with (see [DEPLOYMENT.md](../DEPLOYMENT.md#3-both-sides-changed-the-same-thing-conflict)).
 - `active` is applied with the activate/deactivate endpoints, according to `N8N_ACTIVATE`.
 - `tags` is used only for `N8N_INCLUDE_TAGS` filtering. Tags are not synced to n8n in v1.
+  The deploy's own `gitops:<commit>` tag is never written to files.
 - Volatile or instance-specific fields (`id`, `createdAt`, `updatedAt`,
   `versionId`, `staticData`, `pinData`, `meta`, `shared`, ...) are stripped.
 - Only `name`, `nodes`, `connections` and `settings` are sent to the n8n API.

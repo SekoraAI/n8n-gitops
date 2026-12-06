@@ -1,0 +1,57 @@
+# Shared settings for the n8n pipeline: used by .gitlab-ci.yml and by the
+# per-workflow jobs that scripts/ci_jobs.py generates (a child pipeline cannot
+# see what .gitlab-ci.yml defines, so the shared parts live here).
+
+variables:
+  WORKFLOWS_DIR: workflows
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONUNBUFFERED: "1"
+
+default:
+  image: python:3.13-alpine
+  interruptible: true
+  # Self-hosted runner that can reach a private n8n? GitLab cannot read runner
+  # tags from variables, so uncomment and set the tag(s) of your runner here.
+  # See docs/self-hosted-runner.md.
+  # tags:
+  #   - n8n-runner
+
+# The drift guard compares live n8n workflows with the Git history of their
+# files, so these jobs need git and the full history. A runner without internet
+# access can use an image that already contains git instead of `apk add`.
+.git-history:
+  variables:
+    GIT_DEPTH: "0"
+  before_script:
+    - command -v git >/dev/null || apk add --no-cache git >/dev/null
+
+# Jobs that talk to n8n with the protected N8N_API_KEY. Protected variables are
+# only available on protected branches, which is what keeps them away from
+# feature branches and fork merge requests.
+.n8n-protected:
+  extends: .git-history
+  interruptible: false
+  environment:
+    name: $N8N_ENVIRONMENT_NAME
+  variables:
+    N8N_ENVIRONMENT_NAME: production
+
+# One of these runs for each workflow (see scripts/ci_jobs.py). N8N_ONLY holds
+# the job's workflow file; without it the job covers every workflow.
+
+# Merge requests: dry run for one workflow. Fails (exit 3) when the workflow was
+# also changed directly in n8n, and says what to do. See DEPLOYMENT.md.
+.n8n-plan-workflow:
+  extends: .git-history
+  script:
+    - python3 scripts/deploy_n8n.py --dry-run --target plan --skip-if-unconfigured --changed-since "$N8N_PLAN_BASE"
+
+# Default branch: deploy one workflow. A workflow that was changed directly in
+# n8n is not overwritten: its job fails (exit 3) with a report of what changed and
+# what to do. To overwrite the n8n change on purpose, run a pipeline with the
+# variables N8N_JOB=deploy and N8N_OVERWRITE_DRIFT=true. See DEPLOYMENT.md.
+.n8n-deploy-workflow:
+  extends: .n8n-protected
+  resource_group: n8n-deploy
+  script:
+    - python3 scripts/deploy_n8n.py

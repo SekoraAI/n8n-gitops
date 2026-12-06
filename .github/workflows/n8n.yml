@@ -3,8 +3,10 @@
 #
 # Jobs
 #   validate     every run                offline validation + secret scan + unit tests
-#   plan         pull requests            dry-run against n8n (needs N8N_PLAN_API_KEY; skips cleanly without it)
-#   deploy       default branch pushes    deploy workflows/ to n8n (when workflows/, scripts/ or this file changed)
+#   plan         pull requests            dry-run against n8n, one job per changed workflow
+#                                         (needs N8N_PLAN_API_KEY; skips cleanly without it)
+#   deploy       default branch pushes    deploy workflows/ to n8n, one job per workflow
+#                                         (when workflows/, scripts/ or this file changed)
 #   import       Run workflow / schedule  export n8n -> pull request, plus a run artifact
 #   prune        Run workflow, N8N_PRUNE  archive/delete instance workflows that are not in the repo
 #   drift-check  Run workflow / schedule  fails when the instance differs from the repo
@@ -30,6 +32,10 @@ on:
         type: choice
         options: [import, drift, deploy, prune]
         default: import
+      overwrite_drift:
+        description: "deploy only: overwrite changes made directly in n8n (see DEPLOYMENT.md)"
+        type: boolean
+        default: false
   # schedule:
   #   - cron: "17 3 * * *"   # nightly; see N8N_SCHEDULE_JOB above
 
@@ -56,6 +62,8 @@ env:
   N8N_INSECURE_TLS: ${{ vars.N8N_INSECURE_TLS }}
   N8N_HTTP_TIMEOUT: ${{ vars.N8N_HTTP_TIMEOUT }}
   N8N_DRY_RUN: ${{ vars.N8N_DRY_RUN }}
+  N8N_DRIFT_MODE: ${{ vars.N8N_DRIFT_MODE }}
+  N8N_MAX_WORKFLOW_JOBS: ${{ vars.N8N_MAX_WORKFLOW_JOBS }}
 
 jobs:
   validate:
@@ -65,7 +73,12 @@ jobs:
       - run: python3 scripts/validate_workflows.py
       - run: python3 -m unittest discover -s tests
 
-  plan:
+  # Pull requests: `plan-prepare` does a dry run against n8n and lists the
+  # workflows this pull request changes; `plan-workflow` runs one job for each.
+  # A job fails (exit 3) when its workflow was also changed directly in n8n; drift
+  # in other workflows is only a note. `plan` is the single result to use as a
+  # required check. See DEPLOYMENT.md.
+  plan-prepare:
     if: github.event_name == 'pull_request'
     needs: validate
     # Self-hosted runner for a private n8n: set the repository variable N8N_RUNNER
@@ -73,12 +86,53 @@ jobs:
     runs-on: ${{ vars.N8N_RUNNER || 'ubuntu-latest' }}
     # N8N_PLAN_API_KEY is a repository secret, so pull requests from branches of
     # this repo can read it: give it to a low-privilege n8n user. Pull requests
-    # from forks get no secrets, so the job prints "Skipped" and passes.
+    # from forks get no secrets, so the jobs print "Skipped" and pass.
     env:
       N8N_PLAN_API_KEY: ${{ secrets.N8N_PLAN_API_KEY }}
+    outputs:
+      matrix: ${{ steps.jobs.outputs.matrix }}
+    steps:
+      # Full history: the drift guard compares n8n with earlier versions of each file.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: jobs
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci_jobs.py plan --changed-since "$BASE_SHA" --github
+
+  plan-workflow:
+    needs: plan-prepare
+    name: ${{ matrix.workflow.name }}
+    runs-on: ${{ vars.N8N_RUNNER || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        workflow: ${{ fromJSON(needs.plan-prepare.outputs.matrix) }}
+    env:
+      N8N_PLAN_API_KEY: ${{ secrets.N8N_PLAN_API_KEY }}
+      # This job's workflow file. Empty: every workflow.
+      N8N_ONLY: ${{ matrix.workflow.files }}
     steps:
       - uses: actions/checkout@v4
-      - run: python3 scripts/deploy_n8n.py --dry-run --target plan --skip-if-unconfigured
+        with:
+          fetch-depth: 0
+      # Prints what this pull request changes in the workflow, in plain terms
+      # (also in the run summary).
+      - env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/deploy_n8n.py --dry-run --target plan --skip-if-unconfigured --changed-since "$BASE_SHA"
+
+  plan:
+    if: always() && github.event_name == 'pull_request'
+    needs: [plan-prepare, plan-workflow]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "plan jobs: $RESULTS"
+          case " $RESULTS " in *" failure "*|*" cancelled "*) echo "At least one workflow has a problem: see its plan job."; exit 1;; esac
 
   # Did this push touch anything a deploy depends on? (GitLab: `changes:`.)
   changes:
@@ -104,7 +158,16 @@ jobs:
             echo "deploy=true" >> "$GITHUB_OUTPUT"
           fi
 
-  deploy:
+  # `deploy-prepare` lists the workflows that need deploying; `deploy-workflow`
+  # deploys them in one job each, one after the other. A workflow that was changed
+  # directly in n8n fails its own job (exit 3) and is not overwritten; the others
+  # are still deployed. The run summary says what changed and what to do. `deploy`
+  # is the single overall result. See DEPLOYMENT.md.
+  #   N8N_MAX_WORKFLOW_JOBS=0   one job for everything (default: one job per
+  #                             workflow, up to 20)
+  #   N8N_DRIFT_MODE=stop       one job; deploys nothing when any workflow has drift
+  # To approve each workflow by hand, add required reviewers to the environment.
+  deploy-prepare:
     needs: [validate, changes]
     # Runs only once N8N_URL is configured, so a fresh copy of the template has a
     # green run. If N8N_URL is set but N8N_API_KEY is not, the job fails loudly.
@@ -116,14 +179,53 @@ jobs:
       )
     runs-on: ${{ vars.N8N_RUNNER || 'ubuntu-latest' }}
     environment: ${{ vars.N8N_ENVIRONMENT_NAME || 'production' }}
+    env:
+      N8N_API_KEY: ${{ secrets.N8N_API_KEY }}
+    outputs:
+      matrix: ${{ steps.jobs.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: jobs
+        run: python3 scripts/ci_jobs.py deploy --github
+
+  deploy-workflow:
+    needs: deploy-prepare
+    if: ${{ !cancelled() && needs.deploy-prepare.result == 'success' }}
+    name: ${{ matrix.workflow.name }}
+    runs-on: ${{ vars.N8N_RUNNER || 'ubuntu-latest' }}
+    environment: ${{ vars.N8N_ENVIRONMENT_NAME || 'production' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        workflow: ${{ fromJSON(needs.deploy-prepare.outputs.matrix) }}
+    # One deploy at a time per workflow, across runs; the newest one wins.
     concurrency:
-      group: n8n-deploy-${{ vars.N8N_ENVIRONMENT_NAME || 'production' }}
+      group: n8n-deploy-${{ vars.N8N_ENVIRONMENT_NAME || 'production' }}-${{ matrix.workflow.name }}
       cancel-in-progress: false
     env:
       N8N_API_KEY: ${{ secrets.N8N_API_KEY }}
+      N8N_OVERWRITE_DRIFT: ${{ github.event_name == 'workflow_dispatch' && inputs.overwrite_drift && 'true' || '' }}
+      # This job's workflow file. Empty: every workflow.
+      N8N_ONLY: ${{ matrix.workflow.files }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - run: python3 scripts/deploy_n8n.py
+
+  deploy:
+    if: ${{ always() && needs.deploy-prepare.result != 'skipped' }}
+    needs: [deploy-prepare, deploy-workflow]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "deploy jobs: $RESULTS"
+          case " $RESULTS " in *" failure "*|*" cancelled "*) echo "At least one workflow was not deployed: see its deploy job."; exit 1;; esac
 
   import:
     if: >-
@@ -139,13 +241,17 @@ jobs:
       N8N_SOURCE_API_KEY: ${{ secrets.N8N_SOURCE_API_KEY }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Export from n8n
         env:
           BEFORE_DIR: ${{ runner.temp }}/workflows-before
+        # --merge: bring in only what was changed in n8n; changes already on the
+        # default branch (even if not deployed yet) are kept.
         run: |
           mkdir -p "$WORKFLOWS_DIR"
           rm -rf "$BEFORE_DIR" && cp -R "$WORKFLOWS_DIR" "$BEFORE_DIR"
-          python3 scripts/export_n8n.py --prune-stale
+          python3 scripts/export_n8n.py --prune-stale --merge --report "$RUNNER_TEMP/n8n-import-report.md"
       # Exported workflows can contain business data. Anyone with read access to
       # the repository can download run artifacts: keep the repository private.
       - uses: actions/upload-artifact@v4
@@ -162,7 +268,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.N8N_IMPORT_TOKEN || github.token }}
           N8N_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           BEFORE_DIR: ${{ runner.temp }}/workflows-before
-        run: python3 scripts/open_import_mr.py --before "$BEFORE_DIR" --after "$WORKFLOWS_DIR"
+        run: python3 scripts/open_import_mr.py --before "$BEFORE_DIR" --after "$WORKFLOWS_DIR" --description-file "$RUNNER_TEMP/n8n-import-report.md"
 
   prune:
     if: >-
@@ -189,4 +295,6 @@ jobs:
       N8N_API_KEY: ${{ secrets.N8N_API_KEY }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - run: python3 scripts/deploy_n8n.py --check-drift

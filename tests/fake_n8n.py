@@ -34,7 +34,13 @@ def is_trigger(node: Dict[str, Any]) -> bool:
 
 class FakeN8n:
     def __init__(
-        self, page_size: int = 2, strict_settings: bool = False, archive_supported: bool = True, draft_versions: bool = False
+        self,
+        page_size: int = 2,
+        strict_settings: bool = False,
+        archive_supported: bool = True,
+        draft_versions: bool = False,
+        tags_allowed: bool = True,
+        member_key: bool = False,
     ):
         self.workflows: Dict[str, Dict[str, Any]] = {}
         self.calls: List[Tuple[str, str, Optional[Dict[str, Any]]]] = []
@@ -44,6 +50,14 @@ class FakeN8n:
         # Imitate n8n versions where saving an active workflow creates an
         # unpublished draft until it is activated (published) again.
         self.draft_versions = draft_versions
+        # False imitates an API key without tag scopes (403 on tag endpoints).
+        self.tags_allowed = tags_allowed
+        # True imitates the key seen on a real instance for a non-owner user: it may
+        # list and create tags, but not set a workflow's tags or delete a tag.
+        self.member_key = member_key
+        # "no-delete": may do everything with tags except delete them.
+        self.tag_delete_allowed = True
+        self.tags: Dict[str, str] = {}  # id -> name
         self._next_id = 1
         self._lock = threading.Lock()
         fake = self
@@ -94,6 +108,8 @@ class FakeN8n:
         with self._lock:
             wf_id = f"wf{self._next_id}"
             self._next_id += 1
+        for t in tags:
+            self.tags[f"t-{t}"] = t
         stored = copy.deepcopy(wf)
         stored.pop("_n8n_gitops", None)
         stored.update(
@@ -146,7 +162,39 @@ class FakeN8n:
             wf_id = self.add(body)
             return 200, copy.deepcopy(self.workflows[wf_id])
 
-        m = re.fullmatch(r"/workflows/([^/]+)(?:/(activate|deactivate|archive))?", route)
+        if route == "/tags" or route.startswith("/tags/"):
+            if not self.tags_allowed:
+                return 403, {"message": "Forbidden"}
+            if route == "/tags" and method == "GET":
+                return 200, {"data": [{"id": i, "name": n} for i, n in self.tags.items()], "nextCursor": None}
+            if route == "/tags" and method == "POST":
+                if body["name"] in self.tags.values():
+                    return 409, {"message": "Tag already exists"}
+                with self._lock:
+                    tag_id = f"tag{self._next_id}"
+                    self._next_id += 1
+                self.tags[tag_id] = body["name"]
+                return 201, {"id": tag_id, "name": body["name"]}
+            tag_id = route[len("/tags/"):]
+            if method == "PUT" and tag_id in self.tags:
+                if body["name"] in self.tags.values():
+                    return 409, {"message": "Tag already exists"}
+                self.tags[tag_id] = body["name"]
+                for wf in self.workflows.values():
+                    for t in wf.get("tags") or []:
+                        if t["id"] == tag_id:
+                            t["name"] = body["name"]
+                return 200, {"id": tag_id, "name": body["name"]}
+            if method == "DELETE" and (self.member_key or not self.tag_delete_allowed):
+                return 403, {"message": "Forbidden"}
+            if method == "DELETE" and tag_id in self.tags:
+                name = self.tags.pop(tag_id)
+                for wf in self.workflows.values():
+                    wf["tags"] = [t for t in wf.get("tags") or [] if t["id"] != tag_id]
+                return 200, {"id": tag_id, "name": name}
+            return 404, {"message": "Not Found"}
+
+        m = re.fullmatch(r"/workflows/([^/]+)(?:/(activate|deactivate|archive|tags))?", route)
         if not m:
             return 404, {"message": "not found"}
         wf_id, op = m.group(1), m.group(2)
@@ -155,6 +203,13 @@ class FakeN8n:
             return 404, {"message": "Not Found"}
         if method == "GET" and not op:
             return 200, copy.deepcopy(wf)
+        if op == "tags":
+            if not self.tags_allowed or self.member_key:
+                return 403, {"message": "Forbidden"}
+            if method != "PUT" or any(t["id"] not in self.tags for t in body):
+                return 404, {"message": "Not Found"}
+            wf["tags"] = [{"id": t["id"], "name": self.tags[t["id"]]} for t in body]  # no new versionId
+            return 200, copy.deepcopy(wf["tags"])
         if method == "PUT" and not op:
             problem = self._check_body(body)
             if problem:
