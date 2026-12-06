@@ -198,7 +198,8 @@ def describe_edit(edit: ManualEdit, context: str) -> List[str]:
 
 
 IMPORT_HOWTO = [
-    "   - GitLab: *Build → Pipelines → Run pipeline* on the default branch, then press ▶ on `import`.",
+    "   - GitLab: *Build → Pipelines*, press ▶ on `import` in the newest pipeline of the default branch",
+    "     (or *Run pipeline* to start one).",
     "   - GitHub: *Actions → n8n → Run workflow*, job `import`.",
     "   - Or locally, on a new branch from the default branch: `python3 scripts/export_n8n.py --merge`,",
     "     then commit and open a merge request.",

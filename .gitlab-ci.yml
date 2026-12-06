@@ -135,6 +135,9 @@ import:
     - if: $CI_PIPELINE_SOURCE =~ /^(push|web|api)$/ && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       when: manual
       allow_failure: true
+  # No waiting for earlier jobs: after a deploy that skipped a workflow, press
+  # play here, in the same pipeline.
+  needs: []
   script:
     - mkdir -p "$WORKFLOWS_DIR"
     - rm -rf /tmp/workflows-before && cp -R "$WORKFLOWS_DIR" /tmp/workflows-before

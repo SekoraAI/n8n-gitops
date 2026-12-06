@@ -58,8 +58,14 @@ def _flatten(value: Any, prefix: str = "") -> Iterator[Tuple[str, Any]]:
 def _value_changes(before: Any, after: Any, prefix: str) -> List[str]:
     old, new = dict(_flatten(before, prefix)), dict(_flatten(after, prefix))
     lines = []
+    def filled(side: Mapping[str, Any], path: str) -> bool:
+        return any(k.startswith((path + ".", path + "[")) for k in side)
+
     for path in sorted(set(old) | set(new)):
         a, b = old.get(path), new.get(path)
+        # An empty {} or [] that got its first entries: the entries say it all.
+        if (path in old and a in ({}, []) and filled(new, path)) or (path in new and b in ({}, []) and filled(old, path)):
+            continue
         if a != b:
             lines.append(f"{path}: {_show(path, a)} → {_show(path, b)}")
     return lines

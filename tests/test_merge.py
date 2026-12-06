@@ -179,6 +179,14 @@ class DescribeTests(unittest.TestCase):
         self.assertIn("parameters.retries: (not set) → 2", text)
         self.assertIn("parameters.keep: (not set) → true", text)
 
+    def test_empty_object_that_gets_entries_is_one_line(self):
+        before = make_workflow("A")
+        before["nodes"][1]["parameters"]["options"] = {}
+        after = copy.deepcopy(before)
+        after["nodes"][1]["parameters"]["options"] = {"dotNotation": False}
+        self.assertEqual(describe_changes(before, after)[1:], ["    parameters.options.dotNotation: (not set) → false"])
+        self.assertEqual(describe_changes(after, before)[1:], ["    parameters.options.dotNotation: false → (not set)"])
+
     def test_long_values_shortened(self):
         before = make_workflow("A")
         after = copy.deepcopy(before)
