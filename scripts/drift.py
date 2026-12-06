@@ -257,11 +257,16 @@ def render_report(edits: List[ManualEdit], context: str, overridden: bool = Fals
         lines += [
             "1. Bring the n8n changes into the default branch first, in their own merge request, so this",
             "   one keeps showing only your changes. Run the `import` job:",
-        ] + IMPORT_HOWTO[:2] + [
+        ] + IMPORT_HOWTO[:3] + [
             "2. Review and merge that merge request" + (" (it lists the conflicts above to settle)." if conflicts else "."),
             "3. Update this branch from the default branch (rebase or merge). This check then passes.",
         ]
-    elif context == "sync" and conflicts:
+    elif context == "sync" and not conflicts:
+        lines += [
+            "Nothing clashed with the changes already in Git. Once these files are merged into the default",
+            "branch, the deploy stops skipping these workflows and keeps the changes made in n8n.",
+        ]
+    elif context == "sync":
         lines += [
             "Conflicts were found. At each one the file keeps the repo's value. Where the n8n value should",
             "win, change the file by hand. Then commit: the file records which n8n version it was merged",
