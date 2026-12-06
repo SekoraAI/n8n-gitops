@@ -86,6 +86,7 @@ class OutputTests(unittest.TestCase):
         text = ci_jobs.gitlab_pipeline("plan", jobs, changed_since="abc123", manual=True)
         self.assertIn('variables:\n  N8N_PLAN_BASE: "abc123"', text)
         self.assertIn('"plan: A":\n  extends: .n8n-plan-workflow', text)
+        self.assertIn("workflow:\n  rules:\n    - when: always", text)
         self.assertNotIn("when: manual", text)
 
     def test_one_job_for_everything_has_no_file_list(self):

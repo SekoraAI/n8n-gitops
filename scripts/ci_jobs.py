@@ -111,6 +111,11 @@ def gitlab_pipeline(mode: str, jobs: List[Dict[str, Any]], changed_since: Option
         "include:",
         f"  - local: {GITLAB_BASE}",
         "",
+        "# Without this, GitLab creates no jobs when the parent is a merge request pipeline.",
+        "workflow:",
+        "  rules:",
+        "    - when: always",
+        "",
     ]
     if mode == "plan" and changed_since:
         lines += ["variables:", f"  N8N_PLAN_BASE: {_yaml(changed_since, True)}", ""]
