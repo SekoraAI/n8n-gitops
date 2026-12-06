@@ -78,6 +78,7 @@ class OutputTests(unittest.TestCase):
         jobs = ci_jobs.choose_jobs(plan(wf("A"), wf("B", drift=True), wf("C")), "deploy", 20)
         text = ci_jobs.gitlab_pipeline("deploy", jobs, manual=True)
         self.assertEqual(text.count("when: manual"), 4)
+        self.assertIn('"deploy: waiting for you to press play":\n  variables:\n    GIT_STRATEGY: "none"\n  script:', text)
         self.assertIn('"deploy: all 2 workflows without conflicts":\n  extends: .n8n-deploy-workflow\n  variables:\n'
                       '    N8N_ONLY: "workflows/a.json\\nworkflows/c.json"\n  when: manual', text)
 

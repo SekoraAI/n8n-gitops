@@ -124,6 +124,18 @@ def gitlab_pipeline(mode: str, jobs: List[Dict[str, Any]], changed_since: Option
     ready = [f for job in jobs if job["status"] == "ready" for f in job["files"]]
     if manual and len(jobs) > 1 and ready:
         entries.append((f"{mode}: all {len(ready)} workflows without conflicts", ready))
+    if manual:
+        # With only manual jobs GitLab marks the child pipeline "skipped" and the
+        # parent's `deploy` job as failed. One small job that runs keeps both green
+        # while the play buttons wait.
+        lines += [
+            _yaml(f"{mode}: waiting for you to press play") + ":",
+            "  variables:",
+            '    GIT_STRATEGY: "none"',
+            "  script:",
+            "    - echo \"Nothing is deployed yet. Press play on a job in this pipeline to deploy its workflow.\"",
+            "",
+        ]
     for name, files in entries:
         lines += [f"{_yaml(name)}:", f"  extends: {template}"]
         if files:
